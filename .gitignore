@@ -1,0 +1,18 @@
+# Môi trường ảo và file tạm của Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+
+# Trọng số dạng JSON: train.py tạo lại mỗi lần train, trang web dùng model/gesture_weights.js
+model/gesture_weights.json
+
+# Mô hình bàn tay MediaPipe: trich_diem.py tự tải về lần đầu
+*.task
+
+# Ảnh gốc: quá nặng, repo chỉ giữ file CSV trong dataset/
+hagrid_images/
+anh_tu_thu/
+*.jpg
+*.jpeg
+*.png

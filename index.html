@@ -1,0 +1,3583 @@
+<!DOCTYPE html>
+<!-- =====================================================================
+     index.html  -  Giao diện game "Prism Dash" điều khiển bằng cử chỉ tay
+
+     Cần 2 file:
+       model/gesture_weights.js  (trọng số model của nhóm, do train.py tạo ra)
+       gesture_brain.js          (bộ não: MediaPipe tìm 21 điểm bàn tay + mạng GestureNet)
+     Bấm đúp mở file là chơi được (cần Internet để tải AI và phông chữ).
+
+     Phong cách: tranh in lụa (risograph) trên giấy. Mỗi cử chỉ có một màu mực riêng,
+     dùng thống nhất từ màn hình chào, chướng ngại, biển báo đến bảng "AI đang thấy":
+       Nắm tay / thả lỏng -> chạy bình thường
+       1 ngón             -> vàng    -> nhảy       (đường hầm vàng: chỉ nhảy đơn mới qua)
+       2 ngón             -> hồng    -> nhảy đôi   (tường, hố viền hồng: chỉ nhảy đôi mới qua)
+       Xòe tay            -> cam đỏ  -> lép xuống  (thanh chắn thấp cam đỏ: chỉ lép xuống mới qua)
+       Ngón cái xuống (giữ 1 giây) -> tạm dừng,  Ngón cái lên -> chơi tiếp / chơi lại
+     ===================================================================== -->
+<html lang="vi">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Prism Dash: điều khiển bằng cử chỉ tay</title>
+
+    <!-- Phông Bricolage Grotesque: có đủ dấu tiếng Việt, đổi được độ đậm và độ rộng chữ -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,200..800&display=swap" rel="stylesheet">
+
+    <style>
+        /* ================= MÀU MỰC VÀ PHÔNG CHỮ ================= */
+        :root {
+            --paper: #ECE9F6;           /* giấy: trắng ngả tím rất nhạt */
+            --paper-light: #F6F5FB;     /* giấy sáng hơn cho bảng phụ */
+            --ink: #1C1E57;             /* mực chàm: chữ, viền */
+            --blue: #2D55E8;            /* mực xanh in: nút chính, mặt đất */
+            --blue-soft: #B7C2F7;       /* xanh nhạt: đồi phía xa */
+            --fist: #FF5B2E;            /* mực cam đỏ: xòe tay, lép xuống */
+            --one: #FFC400;             /* mực vàng: 1 ngón */
+            --palm: #FF3E9D;            /* mực hồng huỳnh quang: 2 ngón, nhảy đôi */
+            --other: #A9A7CF;           /* lớp "khác" */
+            --font: "Bricolage Grotesque", "Be Vietnam Pro", "Segoe UI", system-ui, sans-serif;
+        }
+
+        * {
+            box-sizing: border-box;     /* tính kích thước gồm cả viền và lề trong */
+        }
+
+        html,
+        body {
+            margin: 0;
+            min-height: 100%;
+        }
+
+        body {
+            background: var(--paper);
+            color: var(--ink);
+            font-family: var(--font);
+            font-size: 17px;
+            line-height: 1.45;
+            -webkit-font-smoothing: antialiased;
+        }
+
+        /* Hạt giấy: một lớp nhiễu rất mờ phủ toàn trang cho cảm giác giấy in */
+        body::before {
+            content: "";
+            position: fixed;
+            inset: 0;
+            pointer-events: none;       /* không chặn chuột */
+            z-index: 50;
+            opacity: 0.18;
+            mix-blend-mode: multiply;
+            background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0.11  0 0 0 0 0.12  0 0 0 0 0.34  0 0 0 0.55 0'/></filter><rect width='160' height='160' filter='url(%23n)'/></svg>");
+        }
+
+        button {
+            font-family: inherit;
+            color: inherit;
+        }
+
+        :focus-visible {
+            outline: 3px solid var(--blue);
+            outline-offset: 3px;
+        }
+
+        /* ================= MÀN HÌNH ================= */
+        .screen {
+            display: none;              /* mỗi lúc chỉ hiện 1 màn hình */
+        }
+
+        .screen.is-active {
+            display: block;
+        }
+
+        /* ================= NÚT ================= */
+        .button {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 10px;
+            border: 3px solid var(--ink);
+            background: var(--paper-light);
+            font-size: 18px;
+            font-weight: 700;
+            padding: 12px 22px;
+            cursor: pointer;
+            box-shadow: 5px 5px 0 var(--ink);           /* bóng lệch kiểu bản in */
+            transition: transform 0.08s, box-shadow 0.08s;
+        }
+
+        .button:hover {
+            transform: translate(-1px, -1px);
+            box-shadow: 6px 6px 0 var(--ink);
+        }
+
+        .button:active {
+            transform: translate(3px, 3px);
+            box-shadow: 2px 2px 0 var(--ink);
+        }
+
+        .button-primary {
+            background: var(--blue);
+            color: var(--paper-light);
+            font-size: 21px;
+            padding: 16px 28px;
+        }
+
+        .button-text {
+            border: none;
+            background: none;
+            font-size: 17px;
+            font-weight: 600;
+            text-decoration: underline;
+            text-decoration-thickness: 2px;
+            text-underline-offset: 4px;
+            padding: 8px 4px;
+            cursor: pointer;
+        }
+
+        .icon-button {
+            width: 46px;
+            height: 46px;
+            display: inline-grid;
+            place-items: center;
+            border: 3px solid var(--ink);
+            background: var(--paper-light);
+            cursor: pointer;
+            box-shadow: 3px 3px 0 var(--ink);
+        }
+
+        .icon-button svg {
+            width: 22px;
+            height: 22px;
+        }
+
+        .icon-button[aria-pressed="false"] .sound-on,
+        .icon-button[aria-pressed="true"] .sound-off {
+            display: none;              /* nút âm thanh: chỉ hiện 1 trong 2 biểu tượng */
+        }
+
+        /* ================= MÀN HÌNH CHÀO ================= */
+        .title-page {
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            max-width: 1240px;
+            margin: 0 auto;
+            padding: clamp(18px, 3vw, 40px) clamp(18px, 4vw, 56px) 40px;
+        }
+
+        .title-top {
+            display: flex;
+            align-items: flex-start;
+            justify-content: space-between;
+            gap: 16px;
+        }
+
+        /* Chữ "Prism Dash": 3 lớp mực cử chỉ in lệch nhau + lớp mực chàm trên cùng */
+        .wordmark {
+            position: relative;
+            margin: 0;
+            font-size: clamp(64px, 12vw, 168px);
+            font-weight: 800;
+            font-stretch: 75%;
+            line-height: 0.82;
+            letter-spacing: -0.02em;
+        }
+
+        .wordmark span {
+            display: block;
+        }
+
+        .wordmark .layer {
+            position: absolute;
+            inset: 0;
+            mix-blend-mode: multiply;   /* chồng mực như in lụa: chỗ chồng nhau sẫm lại */
+        }
+
+        .wordmark .layer-fist {
+            color: var(--fist);
+            transform: translate(-0.035em, 0.01em);
+        }
+
+        .wordmark .layer-one {
+            color: var(--one);
+            transform: translate(0.03em, 0.035em);
+        }
+
+        .wordmark .layer-palm {
+            color: var(--palm);
+            transform: translate(0.012em, -0.03em);
+        }
+
+        .wordmark .layer-ink {
+            position: relative;
+            color: var(--ink);
+        }
+
+        .title-grid {
+            display: grid;
+            grid-template-columns: minmax(260px, 1fr) minmax(320px, 1.05fr);
+            gap: clamp(24px, 5vw, 72px);
+            align-items: center;
+            margin-top: clamp(16px, 3vw, 36px);
+        }
+
+        .hero {
+            position: relative;
+            max-width: 500px;
+            width: 100%;
+            justify-self: center;
+        }
+
+        #hero-canvas {
+            display: block;
+            width: 100%;
+            aspect-ratio: 1 / 1;
+        }
+
+        .hero-caption {
+            display: flex;
+            align-items: baseline;
+            gap: 12px;
+            margin-top: -6px;
+            min-height: 44px;
+        }
+
+        .hero-caption .pill {
+            font-size: 26px;
+            font-weight: 800;
+            font-stretch: 80%;
+            padding: 2px 14px 4px;
+            background: var(--fist);
+            border: 3px solid var(--ink);
+        }
+
+        .hero-caption .pill-action {
+            font-size: 19px;
+            font-weight: 600;
+        }
+
+        .tagline {
+            font-size: clamp(19px, 1.7vw, 23px);
+            line-height: 1.4;
+            max-width: 32ch;
+            margin: 0 0 22px;
+        }
+
+        .gesture-list {
+            list-style: none;
+            margin: 0 0 30px;
+            padding: 0;
+            border-top: 3px solid var(--ink);
+        }
+
+        .gesture-list li {
+            display: grid;
+            grid-template-columns: 52px 1fr auto;
+            align-items: center;
+            gap: 14px;
+            padding: 6px 6px;
+            border-bottom: 3px solid var(--ink);
+            transition: background 0.2s;
+        }
+
+        .gesture-list li.is-current {
+            background: var(--paper-light);
+        }
+
+        .gesture-list .glyph {
+            width: 52px;
+            height: 52px;
+            display: grid;
+            place-items: center;
+            border-radius: 50%;
+        }
+
+        .gesture-list .glyph svg {
+            width: 46px;
+            height: 46px;
+        }
+
+        .gesture-name {
+            font-size: 20px;
+            font-weight: 700;
+            line-height: 1.15;
+        }
+
+        .gesture-action {
+            font-size: 16px;
+        }
+
+        .gesture-swatch {
+            width: 22px;
+            height: 22px;
+            border: 3px solid var(--ink);
+        }
+
+        .gesture-swatch.is-empty {
+            border: none;               /* cử chỉ không có chướng ngại riêng thì không có ô màu */
+        }
+
+        .title-actions {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 14px 22px;
+        }
+
+        .footnote {
+            margin: 22px 0 0;
+            font-size: 14.5px;
+            max-width: 52ch;
+            opacity: 0.85;
+        }
+
+        .best-line {
+            margin: 18px 0 0;
+            font-size: 16px;
+            font-weight: 600;
+        }
+
+        /* ================= MÀN HÌNH CHỜ VÀ LỖI ================= */
+        .center-page {
+            min-height: 100vh;
+            display: grid;
+            place-items: center;
+            padding: 24px;
+        }
+
+        .notice {
+            max-width: 560px;
+            background: var(--paper-light);
+            border: 3px solid var(--ink);
+            box-shadow: 8px 8px 0 var(--blue);
+            padding: 30px 32px 32px;
+        }
+
+        .notice h2 {
+            margin: 0 0 10px;
+            font-size: 34px;
+            font-weight: 800;
+            font-stretch: 80%;
+            line-height: 1.05;
+        }
+
+        .notice p {
+            margin: 0 0 18px;
+        }
+
+        .notice .actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 14px;
+            margin-top: 8px;
+        }
+
+        .loading-dots span {
+            display: inline-block;
+            width: 14px;
+            height: 14px;
+            margin-right: 8px;
+            border: 3px solid var(--ink);
+            animation: bounce 0.9s infinite ease-in-out;
+        }
+
+        .loading-dots span:nth-child(1) {
+            background: var(--fist);
+        }
+
+        .loading-dots span:nth-child(2) {
+            background: var(--one);
+            animation-delay: 0.15s;
+        }
+
+        .loading-dots span:nth-child(3) {
+            background: var(--palm);
+            animation-delay: 0.3s;
+        }
+
+        @keyframes bounce {
+            0%, 100% { transform: translateY(0); }
+            50% { transform: translateY(-10px); }
+        }
+
+        /* ================= KHỞI ĐỘNG TAY ================= */
+        .calibrate-page {
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            max-width: 1140px;
+            margin: 0 auto;
+            padding: clamp(18px, 3vw, 40px);
+        }
+
+        .calibrate-page h2 {
+            margin: 0;
+            font-size: clamp(40px, 5vw, 64px);
+            font-weight: 800;
+            font-stretch: 75%;
+            line-height: 0.95;
+        }
+
+        .calibrate-page .lead {
+            margin: 10px 0 26px;
+            font-size: 19px;
+            max-width: 48ch;
+        }
+
+        .calibrate-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 1.25fr) minmax(280px, 1fr);
+            gap: clamp(20px, 4vw, 48px);
+            align-items: start;
+        }
+
+        .camera-frame {
+            position: relative;
+            border: 3px solid var(--ink);
+            box-shadow: 8px 8px 0 var(--blue);
+            background: var(--ink);
+        }
+
+        .camera-frame canvas {
+            display: block;
+            width: 100%;
+            aspect-ratio: 4 / 3;
+        }
+
+        .steps {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+        }
+
+        .step {
+            display: grid;
+            grid-template-columns: 72px 1fr;
+            align-items: center;
+            gap: 16px;
+            padding: 8px 0;
+            border-bottom: 3px solid var(--ink);
+            opacity: 0.45;
+            transition: opacity 0.2s;
+        }
+
+        .step:first-child {
+            border-top: 3px solid var(--ink);
+        }
+
+        .step.is-current,
+        .step.is-done {
+            opacity: 1;
+        }
+
+        .step-ring {
+            position: relative;
+            width: 72px;
+            height: 72px;
+        }
+
+        .step-ring svg.ring {
+            position: absolute;
+            inset: 0;
+            width: 72px;
+            height: 72px;
+            transform: rotate(-90deg);  /* vòng tiến độ bắt đầu từ đỉnh */
+        }
+
+        .step-ring .glyph {
+            position: absolute;
+            inset: 10px;
+            display: grid;
+            place-items: center;
+        }
+
+        .step-ring .glyph svg {
+            width: 46px;
+            height: 46px;
+        }
+
+        .step-title {
+            font-size: 22px;
+            font-weight: 700;
+            line-height: 1.15;
+        }
+
+        .step-status {
+            font-size: 15.5px;
+        }
+
+        .calibrate-footer {
+            display: flex;
+            align-items: center;
+            gap: 18px;
+            margin-top: 22px;
+            min-height: 48px;
+        }
+
+        .ready-stamp {
+            font-size: 30px;
+            font-weight: 800;
+            font-stretch: 80%;
+            padding: 2px 14px 4px;
+            border: 3px solid var(--ink);
+            background: var(--one);
+            transform: rotate(-3deg);
+        }
+
+        /* ================= MÀN HÌNH CHƠI ================= */
+        .game-page {
+            min-height: 100vh;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            max-width: 1360px;
+            margin: 0 auto;
+            padding: 14px clamp(12px, 2vw, 24px) 24px;
+        }
+
+        .game-grid {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) 300px;
+            gap: 22px;
+            align-items: start;
+        }
+
+        .hud {
+            display: flex;
+            align-items: flex-end;
+            justify-content: space-between;
+            gap: 16px;
+            margin-bottom: 12px;
+        }
+
+        .hud-stats {
+            display: flex;
+            align-items: flex-start;
+            gap: clamp(16px, 3vw, 36px);
+        }
+
+        .stat-value {
+            font-size: clamp(30px, 3.4vw, 44px);
+            font-weight: 800;
+            font-stretch: 75%;
+            line-height: 0.9;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .stat-label {
+            font-size: 14px;
+            font-weight: 600;
+        }
+
+        .level-bar {
+            width: 110px;
+            height: 10px;
+            margin-top: 6px;
+            border: 2px solid var(--ink);
+            background: var(--paper-light);
+        }
+
+        .level-bar div {
+            height: 100%;
+            width: 0%;
+            background: var(--blue);
+        }
+
+        .hud-buttons {
+            display: flex;
+            gap: 10px;
+        }
+
+        .stage {
+            position: relative;
+            aspect-ratio: 16 / 9;
+            border: 3px solid var(--ink);
+            box-shadow: 8px 8px 0 var(--blue);
+            background: var(--paper);
+            overflow: hidden;
+            touch-action: manipulation;
+        }
+
+        #game-canvas {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            display: block;
+        }
+
+        .overlay {
+            position: absolute;
+            inset: 0;
+            display: none;
+            place-items: center;
+            padding: 16px;
+        }
+
+        .overlay.is-active {
+            display: grid;
+        }
+
+        .overlay-dim {
+            background: rgba(236, 233, 246, 0.72);
+        }
+
+        .countdown {
+            font-size: clamp(90px, 16vw, 200px);
+            font-weight: 800;
+            font-stretch: 75%;
+            line-height: 1;
+            color: var(--ink);
+            text-shadow: 6px 6px 0 var(--blue);
+        }
+
+        .card {
+            width: min(500px, 100%);
+            max-height: 100%;
+            overflow: auto;
+            background: var(--paper-light);
+            border: 3px solid var(--ink);
+            box-shadow: 8px 8px 0 var(--blue);
+            padding: 22px 24px 24px;
+        }
+
+        .card h3 {
+            margin: 0 0 6px;
+            font-size: clamp(28px, 3vw, 38px);
+            font-weight: 800;
+            font-stretch: 80%;
+            line-height: 1;
+        }
+
+        .card .tip {
+            margin: 0 0 16px;
+            font-size: 17px;
+        }
+
+        .card .tip-mark {
+            display: inline-block;
+            width: 14px;
+            height: 14px;
+            border: 2px solid var(--ink);
+            margin-right: 8px;
+            vertical-align: -1px;
+        }
+
+        .result-stats {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 0;
+            margin: 0 0 18px;
+            border-top: 3px solid var(--ink);
+            border-bottom: 3px solid var(--ink);
+        }
+
+        .result-stats div {
+            padding: 10px 4px 8px;
+        }
+
+        .result-stats div + div {
+            border-left: 2px solid var(--ink);
+            padding-left: 12px;
+        }
+
+        .result-stats strong {
+            display: block;
+            font-size: 30px;
+            font-weight: 800;
+            font-stretch: 75%;
+            line-height: 1;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .result-stats span {
+            font-size: 13.5px;
+            font-weight: 600;
+        }
+
+        .result-stats div.is-new {
+            background: var(--one);     /* ô kỷ lục tô vàng khi vừa phá kỷ lục */
+        }
+
+        .card .actions {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 12px 18px;
+        }
+
+        /* Nút "Chơi lại" có vạch tiến độ khi giữ 1 ngón */
+        .hold-button {
+            position: relative;
+            overflow: hidden;
+        }
+
+        .hold-button .hold-fill {
+            position: absolute;
+            left: 0;
+            top: 0;
+            bottom: 0;
+            width: calc(var(--hold, 0) * 100%);
+            background: var(--one);
+            mix-blend-mode: multiply;
+        }
+
+        .hold-button .hold-label {
+            position: relative;
+        }
+
+        .icon-button.hold-button .hold-fill {
+            background: var(--palm);    /* nút tạm dừng: tô dần khi đang giữ ngón cái xuống */
+        }
+
+        .icon-button.hold-button svg {
+            position: relative;
+        }
+
+        .gesture-hint {
+            margin: 12px 0 0;
+            font-size: 15px;
+        }
+
+        .hand-lost {
+            position: absolute;
+            left: 50%;
+            bottom: 4%;
+            transform: translateX(-50%);
+            display: none;
+            align-items: center;
+            gap: 10px;
+            max-width: 92%;
+            background: var(--paper-light);
+            border: 3px solid var(--ink);
+            padding: 8px 16px;
+            font-weight: 700;
+            font-size: 16px;
+            box-shadow: 4px 4px 0 var(--fist);
+        }
+
+        .hand-lost.is-active {
+            display: flex;
+        }
+
+        .touch-controls {
+            display: none;
+            gap: 14px;
+            margin-top: 16px;
+        }
+
+        .touch-controls.is-active {
+            display: flex;
+        }
+
+        .touch-controls .button {
+            flex: 1;
+            font-size: 22px;
+            padding: 20px;
+            user-select: none;
+            -webkit-user-select: none;
+        }
+
+        /* ---------- Bảng "AI đang thấy" ---------- */
+        .panel {
+            background: var(--paper-light);
+            border: 3px solid var(--ink);
+            padding: 16px 16px 18px;
+        }
+
+        .panel h2 {
+            margin: 0 0 12px;
+            font-size: 26px;
+            font-weight: 800;
+            font-stretch: 80%;
+            line-height: 1;
+        }
+
+        .panel .camera-frame {
+            box-shadow: none;
+        }
+
+        .command {
+            display: block;
+            margin: 14px 0 12px;
+            padding: 8px 12px;
+            border: 3px solid var(--ink);
+            background: var(--fist);
+            transition: background 0.12s;
+        }
+
+        .command-label {
+            display: block;
+            font-size: 14px;
+            font-weight: 600;
+        }
+
+        .command-value {
+            display: block;
+            font-size: 34px;
+            font-weight: 800;
+            font-stretch: 75%;
+            line-height: 1;
+        }
+
+        .class-rows {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+        }
+
+        .class-row {
+            display: grid;
+            grid-template-columns: 30px 1fr 44px;
+            align-items: center;
+            gap: 8px;
+            padding: 5px 0;
+            font-size: 15px;
+            font-weight: 600;
+        }
+
+        .class-row .glyph svg {
+            width: 30px;
+            height: 30px;
+            display: block;
+        }
+
+        .class-bar {
+            grid-column: 1 / -1;
+            height: 9px;
+            border: 2px solid var(--ink);
+            background: var(--paper);
+            margin-top: -2px;
+        }
+
+        .class-bar div {
+            height: 100%;
+            width: 0%;
+        }
+
+        .class-percent {
+            text-align: right;
+            font-variant-numeric: tabular-nums;
+        }
+
+        .panel-note {
+            margin: 12px 0 0;
+            font-size: 14px;
+        }
+
+        .key-list {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+            border-top: 3px solid var(--ink);
+        }
+
+        .key-list li {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            padding: 10px 0;
+            border-bottom: 3px solid var(--ink);
+            font-weight: 600;
+        }
+
+        kbd {
+            font-family: inherit;
+            font-weight: 800;
+            min-width: 70px;
+            text-align: center;
+            padding: 2px 8px;
+            border: 2px solid var(--ink);
+            box-shadow: 2px 2px 0 var(--ink);
+            background: var(--paper);
+        }
+
+        /* ================= MÀN HÌNH NHỎ ================= */
+        @media (max-width: 980px) {
+            .title-grid,
+            .calibrate-grid,
+            .game-grid {
+                grid-template-columns: 1fr;
+            }
+
+            .hero {
+                max-width: 360px;
+            }
+
+            .panel-camera {
+                display: grid;
+                grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+                gap: 14px;
+                align-items: start;
+            }
+        }
+
+        @media (max-width: 560px) {
+            .stat-best {
+                display: none;          /* điện thoại: bớt 1 số cho thanh điểm đỡ chật */
+            }
+
+            .gesture-list li {
+                grid-template-columns: 52px 1fr auto;
+            }
+
+            .gesture-list .glyph {
+                width: 52px;
+                height: 52px;
+            }
+
+            .result-stats {
+                grid-template-columns: repeat(2, 1fr);
+            }
+
+            .result-stats div:nth-child(3) {
+                border-left: none;
+                padding-left: 4px;
+            }
+
+            .hud-buttons .icon-button {
+                width: 40px;
+                height: 40px;
+            }
+        }
+
+        @media (prefers-reduced-motion: reduce) {
+            .loading-dots span {
+                animation: none;
+            }
+
+            .button,
+            .step,
+            .gesture-list li {
+                transition: none;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <!-- ===================== MÀN HÌNH CHÀO ===================== -->
+    <section id="screen-title" class="screen is-active" aria-labelledby="game-name">
+        <div class="title-page">
+            <div class="title-top">
+                <h1 class="wordmark" id="game-name">
+                    <span class="layer layer-fist" aria-hidden="true">Prism Dash</span>
+                    <span class="layer layer-one" aria-hidden="true">Prism Dash</span>
+                    <span class="layer layer-palm" aria-hidden="true">Prism Dash</span>
+                    <span class="layer-ink">Prism Dash</span>
+                </h1>
+                <button class="icon-button sound-toggle" type="button" aria-pressed="true" aria-label="Bật hoặc tắt âm thanh">
+                    <svg class="sound-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z" /><path d="M16 9c1.5 1.5 1.5 4.5 0 6M19 6c3 3 3 9 0 12" stroke-linecap="round" /></svg>
+                    <svg class="sound-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z" /><path d="M17 9l5 6M22 9l-5 6" stroke-linecap="round" /></svg>
+                </button>
+            </div>
+
+            <div class="title-grid">
+                <div class="hero">
+                    <!-- Bàn tay 21 điểm, lần lượt làm 3 cử chỉ: đây là cách AI "nhìn" bàn tay -->
+                    <canvas id="hero-canvas" width="560" height="560" role="img" aria-label="Hình bàn tay 21 điểm lần lượt nắm tay, giơ 1 ngón, giơ 2 ngón và xòe tay"></canvas>
+                    <div class="hero-caption" aria-hidden="true">
+                        <span class="pill" id="hero-pill">Nắm tay</span>
+                        <span class="pill-action" id="hero-action">chạy sát đất</span>
+                    </div>
+                </div>
+
+                <div>
+                    <p class="tagline">Điều khiển khối vuông bằng tay phải. AI nhìn 21 điểm trên bàn tay bạn qua webcam để biết bạn muốn chạy hay nhảy.</p>
+
+                    <ul class="gesture-list" id="gesture-list">
+                        <li data-gesture="0">
+                            <span class="glyph" data-glyph="0"></span>
+                            <span><span class="gesture-name">Nắm tay hoặc thả lỏng</span><br><span class="gesture-action">Chạy bình thường</span></span>
+                            <span class="gesture-swatch is-empty"></span>
+                        </li>
+                        <li data-gesture="1">
+                            <span class="glyph" data-glyph="1"></span>
+                            <span><span class="gesture-name">Giơ 1 ngón trỏ</span><br><span class="gesture-action">Nhảy một lần</span></span>
+                            <span class="gesture-swatch" style="background: var(--one);" title="Chướng ngại màu vàng"></span>
+                        </li>
+                        <li data-gesture="2">
+                            <span class="glyph" data-glyph="2"></span>
+                            <span><span class="gesture-name">Giơ 2 ngón</span><br><span class="gesture-action">Nhảy hai lần liên tiếp</span></span>
+                            <span class="gesture-swatch" style="background: var(--palm);" title="Chướng ngại màu hồng"></span>
+                        </li>
+                        <li data-gesture="3">
+                            <span class="glyph" data-glyph="3"></span>
+                            <span><span class="gesture-name">Xòe cả bàn tay</span><br><span class="gesture-action">Lép xuống, chui qua thanh chắn thấp</span></span>
+                            <span class="gesture-swatch" style="background: var(--fist);" title="Chướng ngại màu cam đỏ"></span>
+                        </li>
+                        <li data-gesture="4">
+                            <span class="glyph" data-glyph="4"></span>
+                            <span><span class="gesture-name">Ngón cái chỉ xuống</span><br><span class="gesture-action">Giữ 1 giây để tạm dừng</span></span>
+                            <span class="gesture-swatch is-empty"></span>
+                        </li>
+                        <li data-gesture="5">
+                            <span class="glyph" data-glyph="5"></span>
+                            <span><span class="gesture-name">Ngón cái chỉ lên</span><br><span class="gesture-action">Chơi tiếp khi đang dừng hoặc đã thua</span></span>
+                            <span class="gesture-swatch is-empty"></span>
+                        </li>
+                    </ul>
+
+                    <div class="title-actions">
+                        <button class="button button-primary" id="start-camera" type="button">Bật webcam và chơi</button>
+                        <button class="button-text" id="start-keyboard" type="button">Chơi bằng bàn phím</button>
+                    </div>
+                    <p class="best-line" id="title-best" hidden></p>
+                    <p class="footnote">Chướng ngại cùng màu với cử chỉ nào thì chỉ cử chỉ đó vượt qua được. Hình webcam chỉ được xử lý ngay trên máy bạn, không gửi đi đâu. Cần Internet để tải AI lần đầu.</p>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ===================== ĐANG TẢI ===================== -->
+    <section id="screen-loading" class="screen">
+        <div class="center-page">
+            <div class="notice" role="status">
+                <h2>Đang mở webcam</h2>
+                <p>AI đang tải và chuẩn bị nhìn bàn tay của bạn. Lần đầu mất vài giây. Nếu trình duyệt hỏi, hãy chọn cho phép dùng camera.</p>
+                <div class="loading-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+                <div class="actions" style="margin-top: 22px;">
+                    <button class="button-text" id="loading-keyboard" type="button">Chơi bằng bàn phím trong lúc chờ</button>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ===================== LỖI ===================== -->
+    <section id="screen-error" class="screen">
+        <div class="center-page">
+            <div class="notice" role="alert">
+                <h2 id="error-title">Chưa mở được webcam</h2>
+                <p id="error-message"></p>
+                <div class="actions">
+                    <button class="button button-primary" id="error-retry" type="button">Thử lại</button>
+                    <button class="button" id="error-keyboard" type="button">Chơi bằng bàn phím</button>
+                    <button class="button-text" id="error-home" type="button">Về màn hình chính</button>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ===================== KHỞI ĐỘNG TAY ===================== -->
+    <section id="screen-calibrate" class="screen" aria-labelledby="calibrate-title">
+        <div class="calibrate-page">
+            <h2 id="calibrate-title">Khởi động tay</h2>
+            <p class="lead">Làm lần lượt 5 cử chỉ bằng tay phải. Giữ mỗi cử chỉ đến khi vòng tròn đầy.</p>
+
+            <div class="calibrate-grid">
+                <div class="camera-frame">
+                    <canvas id="calibrate-canvas" width="640" height="480" aria-label="Hình webcam và bàn tay AI nhìn thấy"></canvas>
+                </div>
+
+                <div>
+                    <ol class="steps" id="steps">
+                        <li class="step" data-target="1">
+                            <div class="step-ring"><svg class="ring" viewBox="0 0 72 72"><circle cx="36" cy="36" r="32" fill="none" stroke="var(--ink)" stroke-width="3" opacity="0.25" /><circle class="ring-progress" cx="36" cy="36" r="32" fill="none" stroke="var(--one)" stroke-width="7" stroke-dasharray="201" stroke-dashoffset="201" /></svg><span class="glyph" data-glyph="1"></span></div>
+                            <div><div class="step-title">Giơ 1 ngón trỏ</div><div class="step-status">Chờ cử chỉ</div></div>
+                        </li>
+                        <li class="step" data-target="2">
+                            <div class="step-ring"><svg class="ring" viewBox="0 0 72 72"><circle cx="36" cy="36" r="32" fill="none" stroke="var(--ink)" stroke-width="3" opacity="0.25" /><circle class="ring-progress" cx="36" cy="36" r="32" fill="none" stroke="var(--palm)" stroke-width="7" stroke-dasharray="201" stroke-dashoffset="201" /></svg><span class="glyph" data-glyph="2"></span></div>
+                            <div><div class="step-title">Giơ 2 ngón</div><div class="step-status">Chờ cử chỉ</div></div>
+                        </li>
+                        <li class="step" data-target="3">
+                            <div class="step-ring"><svg class="ring" viewBox="0 0 72 72"><circle cx="36" cy="36" r="32" fill="none" stroke="var(--ink)" stroke-width="3" opacity="0.25" /><circle class="ring-progress" cx="36" cy="36" r="32" fill="none" stroke="var(--fist)" stroke-width="7" stroke-dasharray="201" stroke-dashoffset="201" /></svg><span class="glyph" data-glyph="3"></span></div>
+                            <div><div class="step-title">Xòe cả bàn tay</div><div class="step-status">Chờ cử chỉ</div></div>
+                        </li>
+                        <li class="step" data-target="4">
+                            <div class="step-ring"><svg class="ring" viewBox="0 0 72 72"><circle cx="36" cy="36" r="32" fill="none" stroke="var(--ink)" stroke-width="3" opacity="0.25" /><circle class="ring-progress" cx="36" cy="36" r="32" fill="none" stroke="var(--blue)" stroke-width="7" stroke-dasharray="201" stroke-dashoffset="201" /></svg><span class="glyph" data-glyph="4"></span></div>
+                            <div><div class="step-title">Ngón cái chỉ xuống</div><div class="step-status">Chờ cử chỉ</div></div>
+                        </li>
+                        <li class="step" data-target="5">
+                            <div class="step-ring"><svg class="ring" viewBox="0 0 72 72"><circle cx="36" cy="36" r="32" fill="none" stroke="var(--ink)" stroke-width="3" opacity="0.25" /><circle class="ring-progress" cx="36" cy="36" r="32" fill="none" stroke="var(--blue)" stroke-width="7" stroke-dasharray="201" stroke-dashoffset="201" /></svg><span class="glyph" data-glyph="5"></span></div>
+                            <div><div class="step-title">Ngón cái chỉ lên</div><div class="step-status">Chờ cử chỉ</div></div>
+                        </li>
+                    </ol>
+                    <div class="calibrate-footer">
+                        <span class="ready-stamp" id="ready-stamp" hidden>Tay đã sẵn sàng</span>
+                        <button class="button-text" id="calibrate-skip" type="button">Bỏ qua, vào chơi luôn</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </section>
+
+    <!-- ===================== MÀN HÌNH CHƠI ===================== -->
+    <section id="screen-game" class="screen">
+        <div class="game-page">
+            <div class="game-grid">
+                <div>
+                    <div class="hud">
+                        <div class="hud-stats">
+                            <div><div class="stat-value" id="hud-score">0</div><div class="stat-label">Điểm</div></div>
+                            <div><div class="stat-value" id="hud-coins">0</div><div class="stat-label">Xu</div></div>
+                            <div><div class="stat-value" id="hud-level">1</div><div class="stat-label">Cấp</div><div class="level-bar" aria-hidden="true"><div id="hud-level-bar"></div></div></div>
+                            <div class="stat-best"><div class="stat-value" id="hud-best">0</div><div class="stat-label">Kỷ lục</div></div>
+                        </div>
+                        <div class="hud-buttons">
+                            <button class="icon-button hold-button" id="pause-button" type="button" aria-label="Tạm dừng (phím P, hoặc giữ ngón cái xuống 1 giây)">
+                                <span class="hold-fill"></span>
+                                <svg viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="4" width="5" height="16" /><rect x="14" y="4" width="5" height="16" /></svg>
+                            </button>
+                            <button class="icon-button sound-toggle" type="button" aria-pressed="true" aria-label="Bật hoặc tắt âm thanh">
+                                <svg class="sound-on" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z" /><path d="M16 9c1.5 1.5 1.5 4.5 0 6M19 6c3 3 3 9 0 12" stroke-linecap="round" /></svg>
+                                <svg class="sound-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linejoin="round"><path d="M4 9h4l5-4v14l-5-4H4z" /><path d="M17 9l5 6M22 9l-5 6" stroke-linecap="round" /></svg>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="stage" id="stage">
+                        <canvas id="game-canvas"></canvas>
+
+                        <div class="overlay" id="overlay-countdown" aria-live="assertive">
+                            <div class="countdown" id="countdown-text">3</div>
+                        </div>
+
+                        <div class="overlay overlay-dim" id="overlay-pause">
+                            <div class="card" role="dialog" aria-labelledby="pause-title">
+                                <h3 id="pause-title">Đã tạm dừng</h3>
+                                <p class="tip">Nghỉ tay một chút. Giơ ngón cái lên trước webcam hoặc bấm Tiếp tục khi sẵn sàng.</p>
+                                <div class="actions">
+                                    <button class="button button-primary hold-button" id="resume-button" type="button"><span class="hold-fill"></span><span class="hold-label">Tiếp tục</span></button>
+                                    <button class="button-text" id="pause-home" type="button">Về màn hình chính</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="overlay overlay-dim" id="overlay-over">
+                            <div class="card" role="dialog" aria-labelledby="over-title">
+                                <h3 id="over-title">Va phải thanh treo</h3>
+                                <p class="tip"><span class="tip-mark" id="over-mark"></span><span id="over-tip"></span></p>
+                                <div class="result-stats">
+                                    <div><strong id="over-score">0</strong><span>Điểm</span></div>
+                                    <div><strong id="over-coins">0</strong><span>Xu</span></div>
+                                    <div><strong id="over-level">1</strong><span>Cấp</span></div>
+                                    <div id="over-best-cell"><strong id="over-best">0</strong><span id="over-best-label">Kỷ lục</span></div>
+                                </div>
+                                <div class="actions">
+                                    <button class="button button-primary hold-button" id="restart-button" type="button"><span class="hold-fill"></span><span class="hold-label">Chơi lại</span></button>
+                                    <button class="button-text" id="over-home" type="button">Về màn hình chính</button>
+                                </div>
+                                <p class="gesture-hint" id="over-hint">Hoặc giữ ngón cái chỉ lên trước webcam để chơi lại.</p>
+                            </div>
+                        </div>
+
+                        <div class="hand-lost" id="hand-lost" role="status">Không thấy tay phải. Đưa tay vào giữa khung hình.</div>
+                    </div>
+
+                    <div class="touch-controls" id="touch-controls">
+                        <button class="button" id="touch-jump" type="button">Nhảy</button>
+                        <button class="button" id="touch-double" type="button">Nhảy đôi</button>
+                        <button class="button" id="touch-duck" type="button">Lép</button>
+                    </div>
+                </div>
+
+                <aside class="panel" aria-labelledby="panel-title">
+                    <!-- Chế độ webcam: AI đang thấy gì -->
+                    <div id="panel-camera">
+                        <h2 id="panel-title">AI đang thấy</h2>
+                        <div class="panel-camera">
+                            <div class="camera-frame">
+                                <canvas id="panel-canvas" width="320" height="240" aria-label="Hình webcam và 21 điểm bàn tay"></canvas>
+                            </div>
+                            <div>
+                                <div class="command" id="command">
+                                    <span class="command-label">Lệnh gửi vào game</span>
+                                    <span class="command-value" id="command-value">Chạy</span>
+                                </div>
+                                <ul class="class-rows" id="class-rows"></ul>
+                            </div>
+                        </div>
+                        <p class="panel-note">Model chỉ nhận lệnh khi tự tin từ 80% trở lên. Dưới mức đó khối vuông chạy bình thường.</p>
+                    </div>
+
+                    <!-- Chế độ bàn phím -->
+                    <div id="panel-keyboard" hidden>
+                        <h2>Bàn phím</h2>
+                        <ul class="key-list">
+                            <li><kbd>Space</kbd> Nhảy</li>
+                            <li><kbd>↑</kbd> Nhảy đôi</li>
+                            <li><kbd>↓</kbd> Lép xuống</li>
+                            <li><kbd>P</kbd> Tạm dừng</li>
+                            <li><kbd>Enter</kbd> Tiếp tục, chơi lại</li>
+                            <li><kbd>M</kbd> Bật, tắt âm thanh</li>
+                        </ul>
+                        <p class="panel-note">Muốn chơi bằng tay? Về màn hình chính và chọn bật webcam.</p>
+                    </div>
+                </aside>
+            </div>
+        </div>
+    </section>
+
+    <!-- Bộ não AI của nhóm: nạp trọng số trước, rồi tới bộ não -->
+    <script src="model/gesture_weights.js"></script>
+    <script src="gesture_brain.js"></script>
+
+    <script>
+        // =================================================================
+        //  1. HẰNG SỐ GAME (giữ nguyên luật chơi của cube_gesture.py)
+        // =================================================================
+        // Mã hành động trùng với số thứ tự lớp của model (train_hagrid.py)
+        const ACTION_RUN = 0;               // nắm tay / thả lỏng -> chạy bình thường
+        const ACTION_SINGLE = 1;            // 1 ngón             -> nhảy
+        const ACTION_DOUBLE = 2;            // 2 ngón             -> nhảy đôi
+        const ACTION_DUCK = 3;              // xòe tay            -> lép xuống
+        const ACTION_PAUSE = 4;             // ngón cái xuống     -> tạm dừng (giữ 1 giây)
+        const ACTION_RESUME = 5;            // ngón cái lên       -> chơi tiếp / chơi lại
+        const ACTION_NAMES = ["Chạy", "Nhảy", "Nhảy đôi", "Lép xuống", "Tạm dừng", "Tiếp tục"];
+        const PAUSE_HOLD_MS = 900;          // giữ ngón cái xuống 0.9 giây thì tạm dừng
+        const RESUME_HOLD_MS = 600;         // giữ ngón cái lên 0.6 giây thì chơi tiếp / chơi lại
+
+        const SCREEN_WIDTH = 800;           // toạ độ logic của game, canvas tự co giãn theo màn hình
+        const SCREEN_HEIGHT = 450;
+        const GROUND_Y = 330;
+        const STEP_MS = 1000 / 60;          // game chạy đúng 60 bước mỗi giây trên mọi màn hình
+
+        const PLAYER_X = 100;
+        const PLAYER_SIZE = 36;
+        const GRAVITY = 0.8;
+        const JUMP_STRENGTH = -15;
+        const DOUBLE_JUMP_STRENGTH = -13;
+        const SPIN_SPEED = 4.8;
+        const FEET_MARGIN = 6;
+        const LAND_TOLERANCE = 2;
+        const FALL_DEATH_DEPTH = 30;
+        const COYOTE_FRAMES = 5;
+
+        const START_SPEED = 6;
+        const SPEED_GROWTH = 1.2;
+        const MAX_SPEED = 16;
+        const POINTS_PER_LEVEL = 250;
+        const DISTANCE_PER_POINT = 20;
+        const COIN_POINTS = 10;
+        const SPECIAL_FROM_LEVEL = 2;
+        const HARD_FROM_LEVEL = 3;
+
+        const GAP_MIN_START = 60;
+        const GAP_MAX_START = 95;
+        const GAP_MIN_DROP = 5;
+        const GAP_MAX_DROP = 8;
+        const GAP_MIN_LIMIT = 45;
+        const GAP_MAX_LIMIT = 58;
+        const PIT_LANDING_FRAMES = 25;
+        const DOUBLE_LANDING_FRAMES = 35;
+        const SPECIAL_LEAD_FRAMES = 20;
+        const WALL_LEAD_FRAMES = 30;
+        const WIDE_PIT_LEAD_FRAMES = 10;
+        const WARNING_FRAMES = 40;
+
+        const PATTERN_NEEDS = {
+            "duck_bar": ACTION_DUCK,
+            "tunnel": ACTION_SINGLE,
+            "wall": ACTION_DOUBLE,
+            "wide_pit": ACTION_DOUBLE
+        };
+
+        const SPIKE_SIZE = 36;
+        // Thanh chắn thấp (chỉ lép xuống mới qua): mép dưới cách đất 24px.
+        // Khối đứng cao 36px -> đụng. Khối lép còn 18px -> chui lọt.
+        const DUCK_BAR_BOTTOM = GROUND_Y - 24;
+        const DUCK_HEIGHT = 18;             // chiều cao khối khi lép xuống
+        const DUCK_FAST_FALL = 1.2;         // đang bay mà lép xuống thì rơi nhanh hơn
+        const COIN_DUCK_Y = GROUND_Y - 10;  // xu nằm sát đất dưới thanh chắn
+        const TUNNEL_BAR_BOTTOM_MIN = 110;
+        const TUNNEL_BAR_BOTTOM_MAX = 125;
+        const PLATFORM_HEIGHTS = [36, 54, 72];
+        const WALL_HEIGHT_MIN = 165;
+        const WALL_HEIGHT_MAX = 185;
+        const MIN_PIT_WIDTH = 70;
+        const COIN_RADIUS = 10;
+        const COIN_GROUND_Y = GROUND_Y - PLAYER_SIZE / 2;
+        const COIN_AIR_Y = GROUND_Y - PLAYER_SIZE / 2 - 110;
+        const COIN_SKY_Y = 100;
+
+        // ---------------------- MÀU MỰC (khớp với CSS) ----------------------
+        const PAPER = "#ECE9F6";
+        const PAPER_LIGHT = "#F6F5FB";
+        const INK = "#1C1E57";
+        const BLUE = "#2D55E8";
+        const BLUE_SOFT = "#B7C2F7";
+        const BLUE_MID = "#8C9EF2";
+        const FIST_INK = "#FF5B2E";
+        const ONE_INK = "#FFC400";
+        const PALM_INK = "#FF3E9D";
+        const OTHER_INK = "#A9A7CF";
+        const RESUME_INK = "#2FBF71";
+        // Màu theo hành động (cũng là theo lớp của model): chạy, nhảy, nhảy đôi, lép, dừng, tiếp tục
+        const GESTURE_INKS = [BLUE_SOFT, ONE_INK, PALM_INK, FIST_INK, BLUE_MID, RESUME_INK];
+        const CLASS_INKS = GESTURE_INKS;
+        const WARNING_TEXTS = ["", "1 ngón!", "2 ngón!", "Lép xuống!"];
+
+        const FONT = "'Bricolage Grotesque', 'Be Vietnam Pro', 'Segoe UI', sans-serif";
+
+        // Người dùng bật "giảm chuyển động" trong hệ điều hành -> tắt rung màn hình và bớt hiệu ứng
+        const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+        // =================================================================
+        //  2. BÀN TAY 21 ĐIỂM: 3 TƯ THẾ MẪU ĐỂ VẼ BIỂU TƯỢNG
+        //     Toạ độ trong khung 0..1 (y tính từ trên xuống), tay phải nhìn như soi gương.
+        //     Số thứ tự điểm giống MediaPipe: 0 cổ tay, 1-4 ngón cái, 5-8 trỏ, 9-12 giữa, 13-16 áp út, 17-20 út.
+        // =================================================================
+        const POSE_FIST = [
+            [0.50, 0.90], [0.37, 0.82], [0.29, 0.70], [0.36, 0.60], [0.48, 0.58],
+            [0.34, 0.47], [0.33, 0.36], [0.37, 0.40], [0.38, 0.47],
+            [0.46, 0.45], [0.46, 0.33], [0.50, 0.37], [0.51, 0.45],
+            [0.58, 0.46], [0.59, 0.35], [0.62, 0.39], [0.62, 0.46],
+            [0.68, 0.51], [0.70, 0.41], [0.72, 0.45], [0.71, 0.51]
+        ];
+        const POSE_ONE = [
+            [0.50, 0.90], [0.37, 0.82], [0.29, 0.70], [0.36, 0.60], [0.47, 0.57],
+            [0.36, 0.47], [0.35, 0.31], [0.345, 0.20], [0.34, 0.09],
+            [0.46, 0.45], [0.46, 0.33], [0.50, 0.37], [0.51, 0.45],
+            [0.58, 0.46], [0.59, 0.35], [0.62, 0.39], [0.62, 0.46],
+            [0.68, 0.51], [0.70, 0.41], [0.72, 0.45], [0.71, 0.51]
+        ];
+        const POSE_PALM = [
+            [0.50, 0.90], [0.36, 0.82], [0.26, 0.72], [0.18, 0.62], [0.11, 0.53],
+            [0.37, 0.51], [0.34, 0.36], [0.32, 0.25], [0.30, 0.15],
+            [0.48, 0.49], [0.48, 0.31], [0.48, 0.19], [0.48, 0.08],
+            [0.59, 0.51], [0.62, 0.35], [0.64, 0.24], [0.66, 0.15],
+            [0.69, 0.57], [0.75, 0.46], [0.79, 0.38], [0.83, 0.30]
+        ];
+        const POSE_PEACE = [
+            [0.50, 0.90], [0.37, 0.82], [0.29, 0.70], [0.36, 0.60], [0.47, 0.57],
+            [0.37, 0.47], [0.33, 0.31], [0.31, 0.20], [0.29, 0.09],
+            [0.47, 0.46], [0.51, 0.30], [0.54, 0.19], [0.57, 0.08],
+            [0.58, 0.46], [0.59, 0.35], [0.62, 0.39], [0.62, 0.46],
+            [0.68, 0.51], [0.70, 0.41], [0.72, 0.45], [0.71, 0.51]
+        ];
+        // Ngón cái chỉ lên: nắm tay nghiêng, ngón cái dựng
+        const POSE_LIKE = [
+            [0.64, 0.88], [0.55, 0.72], [0.50, 0.55], [0.48, 0.38], [0.47, 0.22],
+            [0.44, 0.56], [0.30, 0.56], [0.30, 0.64], [0.38, 0.64],
+            [0.46, 0.64], [0.31, 0.66], [0.31, 0.73], [0.39, 0.73],
+            [0.48, 0.72], [0.33, 0.75], [0.33, 0.81], [0.41, 0.81],
+            [0.51, 0.79], [0.38, 0.83], [0.38, 0.88], [0.45, 0.88]
+        ];
+        // Ngón cái chỉ xuống: lật dọc tư thế ngón cái chỉ lên
+        const POSE_DISLIKE = [];
+        for (const point of POSE_LIKE) {
+            POSE_DISLIKE.push([point[0], 1 - point[1]]);
+        }
+        // Thứ tự theo mã hành động: chạy, nhảy, nhảy đôi, lép xuống, tạm dừng, tiếp tục
+        const POSES = [POSE_FIST, POSE_ONE, POSE_PEACE, POSE_PALM, POSE_DISLIKE, POSE_LIKE];
+
+        // Các cặp điểm nối thành "xương" bàn tay (giống HAND_CONNECTIONS của MediaPipe)
+        const HAND_BONES = [
+            [0, 1], [1, 2], [2, 3], [3, 4],
+            [0, 5], [5, 6], [6, 7], [7, 8],
+            [5, 9], [9, 10], [10, 11], [11, 12],
+            [9, 13], [13, 14], [14, 15], [15, 16],
+            [13, 17], [17, 18], [18, 19], [19, 20],
+            [0, 17]
+        ];
+
+        // Lòng bàn tay: đa giác nối cổ tay, gốc ngón cái và gốc 4 ngón còn lại
+        const PALM_OUTLINE = [0, 1, 2, 5, 9, 13, 17];
+
+        // Độ dày (tính theo cạnh khung vẽ) của "thân" ngón tay, viền và khung xương
+        const FLESH_WIDTH = 0.105;
+        const OUTLINE_EXTRA = 0.07;
+        const BONE_WIDTH = 0.022;
+        const JOINT_RADIUS = 0.02;
+
+        function handGlyphSvg(pose, fillColor, showSkeleton) {
+            // Hình SVG bàn tay: thân tay màu fillColor có viền mực chàm, thêm khung xương mảnh nếu showSkeleton
+            let palmPoints = "";
+            for (const index of PALM_OUTLINE) {
+                palmPoints = palmPoints + (pose[index][0] * 100) + "," + (pose[index][1] * 100) + " ";
+            }
+            let bones = "";
+            for (const bone of HAND_BONES) {
+                const a = pose[bone[0]];
+                const b = pose[bone[1]];
+                bones = bones + "M" + (a[0] * 100) + " " + (a[1] * 100) + "L" + (b[0] * 100) + " " + (b[1] * 100);
+            }
+            const flesh = FLESH_WIDTH * 100;
+            const outline = flesh + OUTLINE_EXTRA * 100;
+            let svg = "<svg viewBox='0 0 100 100' aria-hidden='true' stroke-linecap='round' stroke-linejoin='round'>";
+            // Lớp viền: vẽ to hơn một chút bằng mực chàm
+            svg = svg + "<polygon points='" + palmPoints + "' fill='" + INK + "' stroke='" + INK + "' stroke-width='" + outline + "'/>";
+            svg = svg + "<path d='" + bones + "' fill='none' stroke='" + INK + "' stroke-width='" + outline + "'/>";
+            // Lớp thân tay
+            svg = svg + "<polygon points='" + palmPoints + "' fill='" + fillColor + "' stroke='" + fillColor + "' stroke-width='" + flesh + "'/>";
+            svg = svg + "<path d='" + bones + "' fill='none' stroke='" + fillColor + "' stroke-width='" + flesh + "'/>";
+            if (showSkeleton) {
+                svg = svg + "<path d='" + bones + "' fill='none' stroke='" + BLUE + "' stroke-width='" + (BONE_WIDTH * 100) + "'/>";
+                for (const point of pose) {
+                    svg = svg + "<circle cx='" + (point[0] * 100) + "' cy='" + (point[1] * 100) + "' r='" + (JOINT_RADIUS * 100) + "' fill='" + INK + "'/>";
+                }
+            }
+            return svg + "</svg>";
+        }
+
+        function otherGlyphSvg() {
+            // Biểu tượng cho lớp "khác": vòng tròn nét đứt
+            return "<svg viewBox='0 0 100 100' aria-hidden='true'><circle cx='50' cy='50' r='30' fill='none' stroke='" + INK + "' stroke-width='7' stroke-dasharray='10 9'/></svg>";
+        }
+
+        function traceHand(context, points, x, y, size) {
+            // Vẽ đường đi của lòng bàn tay và các xương (chưa tô), toạ độ đổi từ 0..1 sang điểm ảnh
+            context.beginPath();
+            for (let i = 0; i < PALM_OUTLINE.length; i++) {
+                const point = points[PALM_OUTLINE[i]];
+                if (i === 0) {
+                    context.moveTo(x + point[0] * size, y + point[1] * size);
+                } else {
+                    context.lineTo(x + point[0] * size, y + point[1] * size);
+                }
+            }
+            context.closePath();
+            for (const bone of HAND_BONES) {
+                const a = points[bone[0]];
+                const b = points[bone[1]];
+                context.moveTo(x + a[0] * size, y + a[1] * size);
+                context.lineTo(x + b[0] * size, y + b[1] * size);
+            }
+        }
+
+        function drawHandIllustration(context, points, x, y, size, fillColor, showSkeleton) {
+            // Bàn tay minh hoạ: thân tay có viền + (tuỳ chọn) khung xương 21 điểm như AI nhìn thấy
+            context.save();
+            context.lineCap = "round";
+            context.lineJoin = "round";
+
+            traceHand(context, points, x, y, size);
+            context.strokeStyle = INK;                                  // 1. viền mực chàm
+            context.lineWidth = (FLESH_WIDTH + OUTLINE_EXTRA) * size;
+            context.stroke();
+            context.fillStyle = INK;
+            context.fill();
+
+            context.strokeStyle = fillColor;                            // 2. thân tay
+            context.lineWidth = FLESH_WIDTH * size;
+            context.stroke();
+            context.fillStyle = fillColor;
+            context.fill();
+
+            if (showSkeleton) {
+                context.beginPath();                                    // 3. khung xương mảnh
+                for (const bone of HAND_BONES) {
+                    const a = points[bone[0]];
+                    const b = points[bone[1]];
+                    context.moveTo(x + a[0] * size, y + a[1] * size);
+                    context.lineTo(x + b[0] * size, y + b[1] * size);
+                }
+                context.strokeStyle = BLUE;
+                context.lineWidth = BONE_WIDTH * size;
+                context.stroke();
+                context.fillStyle = INK;                                // 4. 21 khớp
+                for (const point of points) {
+                    context.beginPath();
+                    context.arc(x + point[0] * size, y + point[1] * size, JOINT_RADIUS * size, 0, Math.PI * 2);
+                    context.fill();
+                }
+            }
+            context.restore();
+        }
+
+        function drawLiveSkeleton(context, points, color, width) {
+            // Khung xương bàn tay thật trên hình webcam. points: toạ độ điểm ảnh [x, y]
+            context.save();
+            context.lineCap = "round";
+            context.lineJoin = "round";
+            context.beginPath();
+            for (const bone of HAND_BONES) {
+                const a = points[bone[0]];
+                const b = points[bone[1]];
+                context.moveTo(a[0], a[1]);
+                context.lineTo(b[0], b[1]);
+            }
+            context.strokeStyle = INK;                  // viền tối để nổi trên mọi nền
+            context.lineWidth = width + 4;
+            context.stroke();
+            context.strokeStyle = color;                // màu theo cử chỉ model đang đoán
+            context.lineWidth = width;
+            context.stroke();
+            for (const point of points) {
+                context.beginPath();
+                context.arc(point[0], point[1], width * 0.75, 0, Math.PI * 2);
+                context.fillStyle = PAPER_LIGHT;
+                context.fill();
+                context.lineWidth = 2;
+                context.strokeStyle = INK;
+                context.stroke();
+            }
+            context.restore();
+        }
+
+        function blendPoses(poseA, poseB, amount) {
+            // Trộn 2 tư thế: amount = 0 ra poseA, = 1 ra poseB (dùng cho bàn tay chuyển động mượt)
+            const result = [];
+            for (let i = 0; i < poseA.length; i++) {
+                const x = poseA[i][0] + (poseB[i][0] - poseA[i][0]) * amount;
+                const y = poseA[i][1] + (poseB[i][1] - poseA[i][1]) * amount;
+                result.push([x, y]);
+            }
+            return result;
+        }
+
+        function easeInOut(t) {
+            // Đường cong chậm - nhanh - chậm cho chuyển động tự nhiên
+            if (t < 0.5) {
+                return 2 * t * t;
+            }
+            return 1 - Math.pow(-2 * t + 2, 2) / 2;
+        }
+
+        // =================================================================
+        //  3. HÀM TIỆN ÍCH
+        // =================================================================
+        function randomInt(low, high) {
+            const count = high - low + 1;
+            return low + Math.floor(Math.random() * count);
+        }
+
+        function randomChoice(list) {
+            const index = Math.floor(Math.random() * list.length);
+            return list[index];
+        }
+
+        function makeRect(x, y, width, height) {
+            return { x: x, y: y, width: width, height: height };
+        }
+
+        function inflateRect(rect, dx, dy) {
+            return makeRect(rect.x - dx / 2, rect.y - dy / 2, rect.width + dx, rect.height + dy);
+        }
+
+        function rectsOverlap(a, b) {
+            if (a.x >= b.x + b.width) {
+                return false;
+            }
+            if (a.x + a.width <= b.x) {
+                return false;
+            }
+            if (a.y >= b.y + b.height) {
+                return false;
+            }
+            if (a.y + a.height <= b.y) {
+                return false;
+            }
+            return true;
+        }
+
+        function readStorage(key, fallback) {
+            // Đọc dữ liệu đã lưu trong trình duyệt. Một số chế độ duyệt web chặn việc này -> dùng giá trị mặc định.
+            try {
+                const value = window.localStorage.getItem(key);
+                if (value === null) {
+                    return fallback;
+                }
+                return value;
+            } catch (error) {
+                return fallback;
+            }
+        }
+
+        function writeStorage(key, value) {
+            try {
+                window.localStorage.setItem(key, value);
+            } catch (error) {
+                // Không lưu được thì thôi, game vẫn chạy bình thường
+            }
+        }
+
+        // =================================================================
+        //  4. KHỐI VUÔNG, CHƯỚNG NGẠI, XU (logic giữ nguyên bản Python)
+        // =================================================================
+        class Player {
+            constructor() {
+                this.y = GROUND_Y - PLAYER_SIZE;
+                this.velocity = 0;
+                this.onGround = true;
+                this.angle = 0;
+                this.airFrames = 0;
+                this.jumped = false;
+                this.doublePending = false;
+                this.doubleUsed = false;
+                this.doubleFlash = 0;
+                this.ducking = false;       // đang giữ cử chỉ lép xuống
+            }
+
+            isDucked() {
+                // Chỉ thật sự lép (thấp xuống) khi đang đứng trên mặt phẳng
+                return this.ducking && this.onGround;
+            }
+
+            canGroundJump() {
+                if (this.onGround) {
+                    return true;
+                }
+                if (!this.jumped && this.airFrames <= COYOTE_FRAMES) {
+                    return true;
+                }
+                return false;
+            }
+
+            tryJump() {
+                // Trả về true nếu thật sự bật nhảy (để game tạo hiệu ứng và âm thanh)
+                if (this.canGroundJump()) {
+                    this.velocity = JUMP_STRENGTH;
+                    this.onGround = false;
+                    this.jumped = true;
+                    return true;
+                }
+                return false;
+            }
+
+            requestDouble() {
+                if (!this.doubleUsed) {
+                    this.doublePending = true;
+                }
+            }
+
+            getBottom() {
+                return this.y + PLAYER_SIZE;
+            }
+
+            getRect() {
+                if (this.isDucked()) {
+                    // Lép xuống: giữ nguyên đáy, chỉ còn cao DUCK_HEIGHT
+                    return makeRect(PLAYER_X, Math.trunc(this.y) + PLAYER_SIZE - DUCK_HEIGHT, PLAYER_SIZE, DUCK_HEIGHT);
+                }
+                return makeRect(PLAYER_X, Math.trunc(this.y), PLAYER_SIZE, PLAYER_SIZE);
+            }
+
+            getHitbox() {
+                return inflateRect(this.getRect(), -10, -10);
+            }
+        }
+
+        class Obstacle {
+            // kind: "spike" gai, "platform" bục/tường, "pit" hố, "ceiling" thanh treo
+            // needs: null = cử chỉ nhảy nào cũng qua; ACTION_SINGLE / ACTION_DOUBLE / ACTION_DUCK = chỉ cử chỉ đó
+            constructor(kind, x, width, height, needs) {
+                this.kind = kind;
+                this.x = x;
+                this.width = width;
+                this.height = height;
+                if (needs === undefined) {
+                    this.needs = null;
+                } else {
+                    this.needs = needs;
+                }
+            }
+
+            update(speed) {
+                this.x = this.x - speed;
+            }
+
+            getTop() {
+                return GROUND_Y - this.height;
+            }
+
+            getRect() {
+                const x = Math.trunc(this.x);
+                if (this.kind === "ceiling") {
+                    return makeRect(x, 0, this.width, this.height);
+                }
+                if (this.kind === "pit") {
+                    return makeRect(x, GROUND_Y - 2, this.width, SCREEN_HEIGHT - GROUND_Y + 2);
+                }
+                return makeRect(x, GROUND_Y - this.height, this.width, this.height);
+            }
+
+            getHitbox() {
+                const rect = this.getRect();
+                if (this.kind === "spike") {
+                    const hitboxWidth = 14;
+                    const hitboxHeight = 24;
+                    const centerX = rect.x + rect.width / 2;
+                    return makeRect(centerX - hitboxWidth / 2, GROUND_Y - hitboxHeight, hitboxWidth, hitboxHeight);
+                }
+                return inflateRect(rect, -6, -6);
+            }
+        }
+
+        class Coin {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.collected = false;
+            }
+
+            update(speed) {
+                this.x = this.x - speed;
+            }
+
+            getRect() {
+                return makeRect(Math.trunc(this.x) - COIN_RADIUS, this.y - COIN_RADIUS, COIN_RADIUS * 2, COIN_RADIUS * 2);
+            }
+        }
+
+        // =================================================================
+        //  5. SINH CHƯỚNG NGẠI THEO "MẪU" (giữ nguyên bản Python)
+        // =================================================================
+        function makeSpikes(x, count, needs) {
+            const obstacles = [];
+            for (let i = 0; i < count; i++) {
+                obstacles.push(new Obstacle("spike", x + i * SPIKE_SIZE, SPIKE_SIZE, SPIKE_SIZE, needs));
+            }
+            return obstacles;
+        }
+
+        function makeSmallPit(x, speed, level) {
+            let maxFrames = 14 + level;
+            if (maxFrames > 18) {
+                maxFrames = 18;
+            }
+            let width = Math.trunc(speed * randomInt(10, maxFrames));
+            if (width < MIN_PIT_WIDTH) {
+                width = MIN_PIT_WIDTH;
+            }
+            return new Obstacle("pit", x, width, 0);
+        }
+
+        function choosePattern(level) {
+            const choices = ["spikes", "spikes", "small_pit", "small_pit", "platform", "free_coins", "sky_coins"];
+            if (level >= SPECIAL_FROM_LEVEL) {
+                choices.push("duck_bar");
+                choices.push("duck_bar");
+                choices.push("tunnel");
+                choices.push("tunnel");
+                choices.push("wall");
+                choices.push("wall");
+            }
+            if (level >= HARD_FROM_LEVEL) {
+                choices.push("wide_pit");
+                choices.push("wide_pit");
+                choices.push("stairs");
+                choices.push("platform_pit");
+                choices.push("pit_spikes");
+            }
+            return randomChoice(choices);
+        }
+
+        function spawnPattern(x, level, speed, pattern) {
+            const obstacles = [];
+            const coins = [];
+            let width = 0;
+
+            if (pattern === "spikes") {
+                let count = randomInt(1, 2);
+                if (level >= HARD_FROM_LEVEL) {
+                    count = randomInt(1, 3);
+                }
+                for (const obstacle of makeSpikes(x, count)) {
+                    obstacles.push(obstacle);
+                }
+                width = count * SPIKE_SIZE;
+                coins.push(new Coin(x + Math.trunc(width / 2), COIN_AIR_Y));
+
+            } else if (pattern === "small_pit") {
+                const pit = makeSmallPit(x, speed, level);
+                obstacles.push(pit);
+                coins.push(new Coin(x + Math.trunc(pit.width / 2), COIN_AIR_Y));
+                width = pit.width + Math.trunc(speed * PIT_LANDING_FRAMES);
+
+            } else if (pattern === "platform") {
+                const height = randomChoice(PLATFORM_HEIGHTS);
+                width = Math.trunc(speed * randomInt(15, 30));
+                obstacles.push(new Obstacle("platform", x, width, height));
+                let coinX = x + 30;
+                while (coinX < x + width - 20) {
+                    coins.push(new Coin(coinX, GROUND_Y - height - PLAYER_SIZE / 2));
+                    coinX = coinX + 50;
+                }
+
+            } else if (pattern === "duck_bar") {
+                // CAM ĐỎ - chỉ lép xuống: thanh chắn từ trên trời xuống tới sát đất, chừa khe thấp
+                const lead = Math.trunc(speed * SPECIAL_LEAD_FRAMES);
+                const barWidth = randomInt(90, 180) + Math.trunc(speed * 5);
+                obstacles.push(new Obstacle("ceiling", x + lead, barWidth, DUCK_BAR_BOTTOM, ACTION_DUCK));
+                let coinX = x + lead + 20;
+                while (coinX < x + lead + barWidth - 10) {      // hàng xu sát đất: thưởng cho người lép
+                    coins.push(new Coin(coinX, COIN_DUCK_Y));
+                    coinX = coinX + 45;
+                }
+                width = lead + barWidth + Math.trunc(speed * 10);
+
+            } else if (pattern === "tunnel") {
+                const lead = Math.trunc(speed * SPECIAL_LEAD_FRAMES);
+                const overhang = Math.trunc(speed * 25);
+                let count = randomInt(1, 2);
+                if (level >= 4) {
+                    count = randomInt(1, 3);
+                }
+                const spikesX = x + lead + overhang;
+                for (const obstacle of makeSpikes(spikesX, count, ACTION_SINGLE)) {
+                    obstacles.push(obstacle);
+                }
+                const spikesEnd = spikesX + count * SPIKE_SIZE;
+                const barBottom = randomInt(TUNNEL_BAR_BOTTOM_MIN, TUNNEL_BAR_BOTTOM_MAX);
+                const barWidth = spikesEnd + overhang - (x + lead);
+                obstacles.push(new Obstacle("ceiling", x + lead, barWidth, barBottom, ACTION_SINGLE));
+                coins.push(new Coin(Math.trunc((spikesX + spikesEnd) / 2), COIN_AIR_Y));
+                width = lead + barWidth;
+
+            } else if (pattern === "wall") {
+                const lead = Math.trunc(speed * WALL_LEAD_FRAMES);
+                const wallX = x + lead;
+                const height = randomInt(WALL_HEIGHT_MIN, WALL_HEIGHT_MAX);
+                const wallWidth = Math.trunc(speed * randomInt(30, 40));
+                obstacles.push(new Obstacle("platform", wallX, wallWidth, height, ACTION_DOUBLE));
+                let coinX = wallX + 40;
+                while (coinX < wallX + wallWidth - 20) {
+                    coins.push(new Coin(coinX, GROUND_Y - height - PLAYER_SIZE / 2));
+                    coinX = coinX + 50;
+                }
+                width = lead + wallWidth + Math.trunc(speed * DOUBLE_LANDING_FRAMES);
+
+            } else if (pattern === "wide_pit") {
+                const lead = Math.trunc(speed * WIDE_PIT_LEAD_FRAMES);
+                const pitX = x + lead;
+                const pitWidth = Math.trunc(speed * randomInt(42, 46)) + 30;
+                obstacles.push(new Obstacle("pit", pitX, pitWidth, 0, ACTION_DOUBLE));
+                const coinX = pitX + Math.trunc(pitWidth / 3);
+                for (let i = 0; i < 3; i++) {
+                    coins.push(new Coin(coinX + i * Math.trunc(speed * 5), COIN_SKY_Y));
+                }
+                width = lead + pitWidth + Math.trunc(speed * DOUBLE_LANDING_FRAMES);
+
+            } else if (pattern === "stairs") {
+                const lowHeight = 36;
+                const highHeight = 72;
+                const lowWidth = Math.trunc(speed * randomInt(44, 52));
+                const highWidth = Math.trunc(speed * randomInt(20, 30));
+                obstacles.push(new Obstacle("platform", x, lowWidth, lowHeight));
+                obstacles.push(new Obstacle("platform", x + lowWidth, highWidth, highHeight));
+                coins.push(new Coin(x + lowWidth + Math.trunc(highWidth / 2), GROUND_Y - highHeight - PLAYER_SIZE / 2));
+                width = lowWidth + highWidth;
+
+            } else if (pattern === "platform_pit") {
+                const height = randomChoice(PLATFORM_HEIGHTS);
+                const platformWidth = Math.trunc(speed * randomInt(32, 40));
+                obstacles.push(new Obstacle("platform", x, platformWidth, height));
+                const pit = makeSmallPit(x + platformWidth, speed, level);
+                obstacles.push(pit);
+                coins.push(new Coin(x + platformWidth + Math.trunc(pit.width / 2), COIN_AIR_Y));
+                width = platformWidth + pit.width + Math.trunc(speed * PIT_LANDING_FRAMES);
+
+            } else if (pattern === "pit_spikes") {
+                const pit = makeSmallPit(x, speed, level);
+                obstacles.push(pit);
+                const spikesX = x + pit.width + Math.trunc(speed * 45);
+                const count = randomInt(1, 2);
+                for (const obstacle of makeSpikes(spikesX, count)) {
+                    obstacles.push(obstacle);
+                }
+                width = spikesX + count * SPIKE_SIZE - x;
+
+            } else if (pattern === "sky_coins") {
+                const count = randomInt(3, 4);
+                for (let i = 0; i < count; i++) {
+                    coins.push(new Coin(x + i * Math.trunc(speed * 5), COIN_SKY_Y));
+                }
+                width = count * Math.trunc(speed * 5) + Math.trunc(speed * DOUBLE_LANDING_FRAMES);
+
+            } else {
+                const count = randomInt(3, 5);
+                let coinY = COIN_AIR_Y;
+                if (Math.random() < 0.5) {
+                    coinY = COIN_GROUND_Y;
+                }
+                for (let i = 0; i < count; i++) {
+                    coins.push(new Coin(x + i * 40, coinY));
+                }
+                width = count * 40;
+            }
+
+            return { obstacles: obstacles, coins: coins, width: width };
+        }
+
+        function getGapFrames(level) {
+            let minFrames = GAP_MIN_START - (level - 1) * GAP_MIN_DROP;
+            if (minFrames < GAP_MIN_LIMIT) {
+                minFrames = GAP_MIN_LIMIT;
+            }
+            let maxFrames = GAP_MAX_START - (level - 1) * GAP_MAX_DROP;
+            if (maxFrames < GAP_MAX_LIMIT) {
+                maxFrames = GAP_MAX_LIMIT;
+            }
+            return randomInt(minFrames, maxFrames);
+        }
+
+        // =================================================================
+        //  6. MỘT VÁN CHƠI
+        //     Giống bản Python, thêm danh sách "events" để giao diện biết lúc nào
+        //     cần tạo hiệu ứng / âm thanh (nhảy, đáp đất, ăn xu, va chạm...).
+        // =================================================================
+        class Game {
+            constructor() {
+                this.player = new Player();
+                this.obstacles = [];
+                this.coins = [];
+                this.distance = 0;
+                this.coinCount = 0;
+                this.gameOver = false;
+                this.crashCause = null;
+                this.distanceToNext = 300;
+                this.nextPattern = choosePattern(1);
+                this.events = [];
+            }
+
+            getScore() {
+                return Math.trunc(this.distance / DISTANCE_PER_POINT) + this.coinCount * COIN_POINTS;
+            }
+
+            getLevel() {
+                return 1 + Math.floor(this.getScore() / POINTS_PER_LEVEL);
+            }
+
+            getSpeed() {
+                let speed = START_SPEED * Math.pow(SPEED_GROWTH, this.getLevel() - 1);
+                if (speed > MAX_SPEED) {
+                    speed = MAX_SPEED;
+                }
+                return speed;
+            }
+
+            feetOverPit(feetLeft, feetRight) {
+                for (const obstacle of this.obstacles) {
+                    if (obstacle.kind === "pit") {
+                        if (obstacle.x <= feetLeft && feetRight <= obstacle.x + obstacle.width) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            }
+
+            findLandingTop(previousBottom, newBottom) {
+                const feetLeft = PLAYER_X + FEET_MARGIN;
+                const feetRight = PLAYER_X + PLAYER_SIZE - FEET_MARGIN;
+
+                const candidateTops = [];
+                if (!this.feetOverPit(feetLeft, feetRight)) {
+                    candidateTops.push(GROUND_Y);
+                }
+                for (const obstacle of this.obstacles) {
+                    if (obstacle.kind === "platform") {
+                        if (feetRight > obstacle.x && feetLeft < obstacle.x + obstacle.width) {
+                            candidateTops.push(obstacle.getTop());
+                        }
+                    }
+                }
+
+                let bestTop = null;
+                for (const top of candidateTops) {
+                    if (previousBottom <= top + LAND_TOLERANCE && newBottom >= top) {
+                        if (bestTop === null || top < bestTop) {
+                            bestTop = top;
+                        }
+                    }
+                }
+                return bestTop;
+            }
+
+            applyAction(action) {
+                // Tạm dừng và tiếp tục do giao diện xử lý, không phải lệnh cho khối vuông
+                const player = this.player;
+                const wasDucked = player.isDucked();
+                player.ducking = action === ACTION_DUCK;
+                if (player.isDucked() && !wasDucked) {
+                    this.events.push({ type: "duck" });
+                }
+                if (player.ducking && !player.onGround && player.velocity < 14) {
+                    player.velocity = player.velocity + DUCK_FAST_FALL;    // đang bay mà lép -> rơi nhanh
+                }
+                if (action === ACTION_SINGLE || action === ACTION_DOUBLE) {
+                    if (player.tryJump()) {
+                        this.events.push({ type: "jump" });
+                    }
+                }
+                if (action === ACTION_DOUBLE) {
+                    player.requestDouble();
+                }
+            }
+
+            updatePlayer() {
+                const player = this.player;
+                const previousBottom = player.getBottom();
+
+                if (player.doublePending && !player.onGround && player.velocity >= 0) {
+                    player.velocity = DOUBLE_JUMP_STRENGTH;
+                    player.doublePending = false;
+                    player.doubleUsed = true;
+                    player.doubleFlash = 12;
+                    this.events.push({ type: "double" });
+                }
+
+                player.velocity = player.velocity + GRAVITY;
+                player.y = player.y + player.velocity;
+
+                if (player.y < 0) {
+                    player.y = 0;
+                    if (player.velocity < 0) {
+                        player.velocity = 0;
+                    }
+                }
+
+                if (player.doubleFlash > 0) {
+                    player.doubleFlash = player.doubleFlash - 1;
+                }
+
+                const landingTop = this.findLandingTop(previousBottom, player.getBottom());
+                if (landingTop !== null) {
+                    player.y = landingTop - PLAYER_SIZE;
+                    const wasFlying = !player.onGround;
+                    const fallSpeed = player.velocity;
+                    player.velocity = 0;
+                    if (wasFlying) {
+                        player.angle = Math.round(player.angle / 90) * 90;
+                        if (fallSpeed > 4) {
+                            this.events.push({ type: "land" });
+                        }
+                    }
+                    player.onGround = true;
+                    player.airFrames = 0;
+                    player.jumped = false;
+                    player.doublePending = false;
+                    player.doubleUsed = false;
+                } else {
+                    player.onGround = false;
+                    player.airFrames = player.airFrames + 1;
+                    player.angle = player.angle - SPIN_SPEED;
+                }
+            }
+
+            getWarning() {
+                // Cử chỉ cần chuẩn bị cho chướng ngại sắp tới (0, 1, 2), hoặc null
+                const speed = this.getSpeed();
+                if (this.nextPattern in PATTERN_NEEDS) {
+                    if (this.distanceToNext < speed * WARNING_FRAMES) {
+                        return PATTERN_NEEDS[this.nextPattern];
+                    }
+                }
+                for (const obstacle of this.obstacles) {
+                    if (obstacle.needs !== null && obstacle.x > SCREEN_WIDTH - 80) {
+                        return obstacle.needs;
+                    }
+                }
+                return null;
+            }
+
+            step(action) {
+                const levelBefore = this.getLevel();
+                this.applyAction(action);
+                this.moveWorld();
+                this.updatePlayer();
+                this.collectCoins();
+                const cause = this.findCrash();
+                if (cause !== null) {
+                    this.gameOver = true;
+                    this.crashCause = cause;
+                    this.events.push({ type: "crash" });
+                }
+                if (this.getLevel() > levelBefore) {
+                    this.events.push({ type: "level", level: this.getLevel() });
+                }
+            }
+
+            moveWorld() {
+                const speed = this.getSpeed();
+                for (const obstacle of this.obstacles) {
+                    obstacle.update(speed);
+                }
+                for (const coin of this.coins) {
+                    coin.update(speed);
+                }
+                this.distance = this.distance + speed;
+
+                this.distanceToNext = this.distanceToNext - speed;
+                if (this.distanceToNext <= 0) {
+                    const level = this.getLevel();
+                    const result = spawnPattern(SCREEN_WIDTH, level, speed, this.nextPattern);
+                    for (const obstacle of result.obstacles) {
+                        this.obstacles.push(obstacle);
+                    }
+                    for (const coin of result.coins) {
+                        this.coins.push(coin);
+                    }
+                    this.distanceToNext = result.width + getGapFrames(level) * speed;
+                    this.nextPattern = choosePattern(level);
+                }
+
+                const keptObstacles = [];
+                for (const obstacle of this.obstacles) {
+                    if (obstacle.x + obstacle.width > 0) {
+                        keptObstacles.push(obstacle);
+                    }
+                }
+                this.obstacles = keptObstacles;
+
+                const keptCoins = [];
+                for (const coin of this.coins) {
+                    if (coin.x + COIN_RADIUS > 0 && !coin.collected) {
+                        keptCoins.push(coin);
+                    }
+                }
+                this.coins = keptCoins;
+            }
+
+            collectCoins() {
+                const playerRect = this.player.getRect();
+                for (const coin of this.coins) {
+                    if (!coin.collected && rectsOverlap(playerRect, coin.getRect())) {
+                        coin.collected = true;
+                        this.coinCount = this.coinCount + 1;
+                        this.events.push({ type: "coin", x: coin.x, y: coin.y });
+                    }
+                }
+            }
+
+            findCrash() {
+                // Trả về nguyên nhân thua { kind, needs }, hoặc null nếu chưa thua
+                const playerHitbox = this.player.getHitbox();
+                for (const obstacle of this.obstacles) {
+                    if (obstacle.kind === "spike" || obstacle.kind === "ceiling") {
+                        if (rectsOverlap(playerHitbox, obstacle.getHitbox())) {
+                            return { kind: obstacle.kind, needs: obstacle.needs };
+                        }
+                    } else if (obstacle.kind === "platform") {
+                        if (rectsOverlap(playerHitbox, obstacle.getRect())) {
+                            return { kind: "platform", needs: obstacle.needs };
+                        }
+                    }
+                }
+                if (this.player.getBottom() > GROUND_Y + FALL_DEATH_DEPTH) {
+                    // Rơi xuống hố: tìm xem là hố nào để gợi ý đúng
+                    let needs = null;
+                    for (const obstacle of this.obstacles) {
+                        if (obstacle.kind === "pit" && obstacle.x < PLAYER_X + PLAYER_SIZE && obstacle.x + obstacle.width > PLAYER_X) {
+                            needs = obstacle.needs;
+                        }
+                    }
+                    return { kind: "pit", needs: needs };
+                }
+                return null;
+            }
+        }
+
+        function describeCrash(cause) {
+            // Tiêu đề và lời khuyên khi thua, theo đúng chướng ngại đã va vào
+            if (cause.needs === ACTION_DUCK) {
+                return { title: "Va phải thanh chắn thấp", tip: "Gặp thanh màu cam đỏ thì xòe cả bàn tay để lép xuống chui qua.", ink: FIST_INK };
+            }
+            if (cause.needs === ACTION_SINGLE) {
+                return { title: "Kẹt trong đường hầm", tip: "Đường hầm màu vàng chỉ vừa cú nhảy đơn. Giơ 1 ngón, đừng giơ 2 ngón.", ink: ONE_INK };
+            }
+            if (cause.needs === ACTION_DOUBLE && cause.kind === "pit") {
+                return { title: "Rơi xuống hố rộng", tip: "Hố viền hồng rộng hơn cú nhảy đơn. Giơ 2 ngón để nhảy đôi.", ink: PALM_INK };
+            }
+            if (cause.needs === ACTION_DOUBLE) {
+                return { title: "Đâm vào tường cao", tip: "Tường màu hồng cao hơn cú nhảy đơn. Giơ 2 ngón để nhảy đôi.", ink: PALM_INK };
+            }
+            if (cause.kind === "pit") {
+                return { title: "Rơi xuống hố", tip: "Giơ 1 ngón ngay trước mép hố để nhảy qua.", ink: BLUE };
+            }
+            if (cause.kind === "platform") {
+                return { title: "Đâm vào cạnh bục", tip: "Giơ 1 ngón sớm hơn một chút để đáp lên mặt bục.", ink: BLUE };
+            }
+            return { title: "Chạm gai", tip: "Giơ 1 ngón để nhảy qua gai.", ink: BLUE };
+        }
+
+        // =================================================================
+        //  7. ÂM THANH (tự tạo bằng Web Audio, không cần file âm thanh)
+        // =================================================================
+        const sound = {
+            enabled: readStorage("prismDashSound", "on") === "on",
+            context: null,
+
+            prepare: function () {
+                // Trình duyệt chỉ cho phát âm thanh sau khi người dùng bấm, nên tạo ở lần bấm đầu tiên
+                if (this.context === null) {
+                    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+                    if (AudioContextClass === undefined) {
+                        return;
+                    }
+                    this.context = new AudioContextClass();
+                }
+                if (this.context.state === "suspended") {
+                    this.context.resume();
+                }
+            },
+
+            tone: function (startFrequency, endFrequency, duration, waveType, volume, delay) {
+                if (!this.enabled || this.context === null) {
+                    return;
+                }
+                const now = this.context.currentTime + (delay || 0);
+                const oscillator = this.context.createOscillator();
+                const gain = this.context.createGain();
+                oscillator.type = waveType;
+                oscillator.frequency.setValueAtTime(startFrequency, now);
+                oscillator.frequency.exponentialRampToValueAtTime(endFrequency, now + duration);
+                gain.gain.setValueAtTime(volume, now);
+                gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);    // nhỏ dần về 0
+                oscillator.connect(gain);
+                gain.connect(this.context.destination);
+                oscillator.start(now);
+                oscillator.stop(now + duration + 0.02);
+            },
+
+            play: function (name) {
+                if (name === "jump") {
+                    this.tone(420, 780, 0.12, "square", 0.05);
+                } else if (name === "double") {
+                    this.tone(560, 1100, 0.14, "square", 0.05);
+                } else if (name === "coin") {
+                    this.tone(1180, 1760, 0.09, "triangle", 0.07);
+                } else if (name === "crash") {
+                    this.tone(220, 40, 0.45, "sawtooth", 0.08);
+                } else if (name === "level") {
+                    this.tone(520, 520, 0.1, "triangle", 0.07, 0);
+                    this.tone(660, 660, 0.1, "triangle", 0.07, 0.1);
+                    this.tone(880, 880, 0.18, "triangle", 0.07, 0.2);
+                } else if (name === "tick") {
+                    this.tone(700, 700, 0.07, "triangle", 0.06);
+                } else if (name === "go") {
+                    this.tone(880, 1320, 0.2, "triangle", 0.07);
+                } else if (name === "duck") {
+                    this.tone(300, 160, 0.1, "square", 0.04);
+                } else if (name === "step") {
+                    this.tone(660, 990, 0.12, "triangle", 0.06);
+                }
+            }
+        };
+
+        // =================================================================
+        //  8. VẼ GAME KIỂU TRANH IN LỤA
+        // =================================================================
+        const stage = document.getElementById("stage");
+        const gameCanvas = document.getElementById("game-canvas");
+        const pen = gameCanvas.getContext("2d");
+        let renderScale = 1;            // tỉ lệ từ toạ độ logic (800x450) sang điểm ảnh thật
+
+        function resizeGameCanvas() {
+            // Canvas luôn nét trên mọi màn hình: số điểm ảnh = kích thước hiển thị x mật độ điểm ảnh
+            const ratio = window.devicePixelRatio || 1;
+            const width = stage.clientWidth;
+            const height = stage.clientHeight;
+            if (width === 0 || height === 0) {
+                return;
+            }
+            gameCanvas.width = Math.round(width * ratio);
+            gameCanvas.height = Math.round(height * ratio);
+            renderScale = gameCanvas.width / SCREEN_WIDTH;
+        }
+
+        window.addEventListener("resize", resizeGameCanvas);
+        if (window.ResizeObserver !== undefined) {
+            new ResizeObserver(resizeGameCanvas).observe(stage);     // khung game đổi cỡ -> vẽ lại cho nét
+        }
+
+        // ---------- Mặt trời chấm tram (vẽ sẵn 1 lần cho nhẹ) ----------
+        const halftoneSun = document.createElement("canvas");
+        halftoneSun.width = 260;
+        halftoneSun.height = 260;
+        (function drawHalftoneSun() {
+            const context = halftoneSun.getContext("2d");
+            context.fillStyle = BLUE_SOFT;
+            const center = 130;
+            const radius = 122;
+            const spacing = 11;
+            for (let y = 0; y < 260; y = y + spacing) {
+                for (let x = 0; x < 260; x = x + spacing) {
+                    const offsetX = x + ((y / spacing) % 2) * (spacing / 2);   // hàng so le như tram in
+                    const distance = Math.hypot(offsetX - center, y - center);
+                    if (distance > radius) {
+                        continue;
+                    }
+                    const dotRadius = 4.6 * (1 - distance / radius) + 0.8;     // giữa to, rìa nhỏ
+                    context.beginPath();
+                    context.arc(offsetX, y, dotRadius, 0, Math.PI * 2);
+                    context.fill();
+                }
+            }
+        })();
+
+        function hillHeight(worldX, seed) {
+            // Độ cao đồi ở vị trí worldX: cộng vài sóng sin để có dáng đồi tự nhiên, lặp vô hạn
+            return 34 * Math.sin(worldX * 0.0061 + seed) + 22 * Math.sin(worldX * 0.0137 + seed * 2.1) + 14 * Math.sin(worldX * 0.031 + seed * 0.7);
+        }
+
+        function drawHills(scroll, parallax, baseY, seed, fillColor, outline) {
+            // Một dãy đồi trôi chậm hơn mặt đất (parallax) để tạo chiều sâu
+            const offset = scroll * parallax;
+            pen.beginPath();
+            pen.moveTo(0, GROUND_Y);
+            for (let x = 0; x <= SCREEN_WIDTH; x = x + 16) {
+                pen.lineTo(x, baseY - hillHeight(x + offset, seed));
+            }
+            pen.lineTo(SCREEN_WIDTH, GROUND_Y);
+            pen.closePath();
+            pen.fillStyle = fillColor;
+            pen.fill();
+            if (outline) {
+                pen.save();
+                pen.translate(3, -2);               // nét viền in lệch khỏi mảng màu
+                pen.strokeStyle = INK;
+                pen.globalAlpha = 0.35;
+                pen.lineWidth = 2;
+                pen.stroke();
+                pen.restore();
+            }
+        }
+
+        function drawBackground(scroll) {
+            pen.fillStyle = PAPER;
+            pen.fillRect(0, 0, SCREEN_WIDTH, SCREEN_HEIGHT);
+
+            pen.save();
+            pen.globalCompositeOperation = "multiply";      // các lớp mực chồng lên nhau như in lụa
+            pen.drawImage(halftoneSun, 520, 18);    // mặt trời ở rất xa nên đứng yên
+            drawHills(scroll, 0.18, GROUND_Y - 70, 1.3, BLUE_SOFT, false);
+            drawHills(scroll, 0.42, GROUND_Y - 22, 4.7, BLUE_MID, true);
+            pen.restore();
+        }
+
+        function drawGround(game, scroll) {
+            // Mặt đất: mảng mực xanh, có vạch chéo chạy theo tốc độ
+            pen.fillStyle = BLUE;
+            pen.fillRect(0, GROUND_Y, SCREEN_WIDTH, SCREEN_HEIGHT - GROUND_Y);
+
+            pen.save();
+            pen.beginPath();
+            pen.rect(0, GROUND_Y, SCREEN_WIDTH, SCREEN_HEIGHT - GROUND_Y);
+            pen.clip();
+            pen.strokeStyle = "rgba(246, 245, 251, 0.22)";
+            pen.lineWidth = 6;
+            const spacing = 34;
+            const shift = scroll % spacing;
+            pen.beginPath();
+            for (let x = -SCREEN_HEIGHT; x < SCREEN_WIDTH + spacing; x = x + spacing) {
+                pen.moveTo(x - shift, SCREEN_HEIGHT);
+                pen.lineTo(x - shift + (SCREEN_HEIGHT - GROUND_Y), GROUND_Y);
+            }
+            pen.stroke();
+            pen.restore();
+
+            // Mép trên mặt đất
+            pen.fillStyle = INK;
+            pen.fillRect(0, GROUND_Y - 1, SCREEN_WIDTH, 4);
+
+            // Hố: khoét xuyên mặt đất
+            for (const obstacle of game.obstacles) {
+                if (obstacle.kind !== "pit") {
+                    continue;
+                }
+                const rect = obstacle.getRect();
+                pen.fillStyle = INK;
+                pen.fillRect(rect.x, GROUND_Y - 1, rect.width, SCREEN_HEIGHT - GROUND_Y + 1);
+                if (obstacle.needs !== null) {
+                    // Hố rộng (chỉ nhảy đôi): viền hồng hai bên và vạch hồng trên miệng hố
+                    pen.fillStyle = PALM_INK;
+                    pen.fillRect(rect.x, GROUND_Y, 6, SCREEN_HEIGHT - GROUND_Y);
+                    pen.fillRect(rect.x + rect.width - 6, GROUND_Y, 6, SCREEN_HEIGHT - GROUND_Y);
+                    pen.save();
+                    pen.setLineDash([12, 8]);
+                    pen.strokeStyle = PALM_INK;
+                    pen.lineWidth = 4;
+                    pen.beginPath();
+                    pen.moveTo(rect.x, GROUND_Y + 2);
+                    pen.lineTo(rect.x + rect.width, GROUND_Y + 2);
+                    pen.stroke();
+                    pen.restore();
+                }
+            }
+
+        }
+
+        function drawHatch(x, y, width, height, color, alpha, spacing) {
+            // Gạch chéo trong một vùng (giả hiệu ứng tram in)
+            pen.save();
+            pen.beginPath();
+            pen.rect(x, y, width, height);
+            pen.clip();
+            pen.strokeStyle = color;
+            pen.globalAlpha = alpha;
+            pen.lineWidth = 2;
+            pen.beginPath();
+            for (let i = -height; i < width; i = i + spacing) {
+                pen.moveTo(x + i, y + height);
+                pen.lineTo(x + i + height, y);
+            }
+            pen.stroke();
+            pen.restore();
+        }
+
+        function drawBadge(centerX, centerY, gesture) {
+            // Huy hiệu tròn có hình bàn tay của cử chỉ cần dùng: không cần nhìn màu cũng biết
+            pen.save();
+            pen.fillStyle = PAPER_LIGHT;
+            pen.strokeStyle = INK;
+            pen.lineWidth = 3;
+            pen.beginPath();
+            pen.arc(centerX, centerY, 19, 0, Math.PI * 2);
+            pen.fill();
+            pen.stroke();
+            drawHandIllustration(pen, POSES[gesture], centerX - 15, centerY - 15, 30, GESTURE_INKS[gesture], false);
+            pen.restore();
+        }
+
+        function drawSpike(rect, color) {
+            const left = rect.x;
+            const right = rect.x + rect.width;
+            const top = rect.y;
+            const bottom = rect.y + rect.height;
+            // Bóng mực chàm in lệch
+            pen.fillStyle = INK;
+            pen.beginPath();
+            pen.moveTo(left + 4, bottom);
+            pen.lineTo(left + rect.width / 2 + 4, top + 3);
+            pen.lineTo(right + 4, bottom);
+            pen.closePath();
+            pen.fill();
+            // Mảng màu chính
+            pen.fillStyle = color;
+            pen.beginPath();
+            pen.moveTo(left, bottom);
+            pen.lineTo(left + rect.width / 2, top);
+            pen.lineTo(right, bottom);
+            pen.closePath();
+            pen.fill();
+        }
+
+        function drawObstacles(game) {
+            for (const obstacle of game.obstacles) {
+                const rect = obstacle.getRect();
+                if (obstacle.kind === "spike") {
+                    let color = BLUE;
+                    if (obstacle.needs !== null) {
+                        color = GESTURE_INKS[obstacle.needs];
+                    }
+                    drawSpike(rect, color);
+
+                } else if (obstacle.kind === "platform") {
+                    let color = BLUE_SOFT;
+                    if (obstacle.needs !== null) {
+                        color = GESTURE_INKS[obstacle.needs];
+                    }
+                    pen.fillStyle = INK;
+                    pen.fillRect(rect.x + 5, rect.y + 5, rect.width, rect.height);     // bóng in lệch
+                    pen.fillStyle = color;
+                    pen.fillRect(rect.x, rect.y, rect.width, rect.height);
+                    drawHatch(rect.x, rect.y, rect.width, rect.height, INK, 0.18, 10);
+                    pen.strokeStyle = INK;
+                    pen.lineWidth = 3;
+                    pen.strokeRect(rect.x + 1.5, rect.y + 1.5, rect.width - 3, rect.height - 3);
+                    if (obstacle.needs !== null && rect.x + rect.width > 0) {
+                        drawBadge(Math.max(rect.x + 30, Math.min(rect.x + rect.width / 2, SCREEN_WIDTH - 30)), rect.y + Math.min(rect.height / 2, 60), obstacle.needs);
+                    }
+
+                } else if (obstacle.kind === "ceiling") {
+                    const color = GESTURE_INKS[obstacle.needs];
+                    const bottom = rect.y + rect.height;
+                    pen.fillStyle = INK;
+                    pen.fillRect(rect.x + 5, rect.y, rect.width, rect.height + 5);
+                    pen.fillStyle = color;
+                    pen.fillRect(rect.x, rect.y, rect.width, rect.height);
+                    drawHatch(rect.x, rect.y, rect.width, rect.height, INK, 0.16, 10);
+                    // Răng cưa ở mép dưới (thanh chắn thấp không có, vì khe bên dưới rất hẹp)
+                    pen.fillStyle = color;
+                    const toothWidth = 16;
+                    let toothX = rect.x;
+                    if (obstacle.needs === ACTION_DUCK) {
+                        toothX = rect.x + rect.width;       // bỏ qua vòng lặp vẽ răng
+                    }
+                    while (toothX + toothWidth <= rect.x + rect.width) {
+                        pen.beginPath();
+                        pen.moveTo(toothX, bottom);
+                        pen.lineTo(toothX + toothWidth / 2, bottom + 11);
+                        pen.lineTo(toothX + toothWidth, bottom);
+                        pen.closePath();
+                        pen.fill();
+                        toothX = toothX + toothWidth;
+                    }
+                    pen.strokeStyle = INK;
+                    pen.lineWidth = 3;
+                    pen.beginPath();
+                    pen.moveTo(rect.x, bottom);
+                    pen.lineTo(rect.x + rect.width, bottom);
+                    pen.stroke();
+                    drawBadge(Math.max(rect.x + 30, Math.min(rect.x + rect.width / 2, SCREEN_WIDTH - 30)), bottom - 30, obstacle.needs);
+
+                } else if (obstacle.kind === "pit" && obstacle.needs !== null) {
+                    drawBadge(rect.x + rect.width / 2, GROUND_Y - 34, obstacle.needs);
+                }
+            }
+        }
+
+        function drawCoins(game, time) {
+            for (const coin of game.coins) {
+                if (coin.collected) {
+                    continue;
+                }
+                const x = Math.trunc(coin.x);
+                const squash = 0.55 + 0.45 * Math.abs(Math.cos(time / 260 + coin.x / 60));   // xu xoay nhẹ
+                pen.save();
+                pen.translate(x, coin.y);
+                pen.scale(squash, 1);
+                pen.fillStyle = INK;                    // bóng in lệch
+                pen.beginPath();
+                pen.arc(2.5, 2.5, COIN_RADIUS, 0, Math.PI * 2);
+                pen.fill();
+                pen.fillStyle = BLUE;                   // mặt xu
+                pen.beginPath();
+                pen.arc(0, 0, COIN_RADIUS, 0, Math.PI * 2);
+                pen.fill();
+                pen.strokeStyle = PAPER_LIGHT;          // vành trong màu giấy
+                pen.lineWidth = 2.5;
+                pen.beginPath();
+                pen.arc(0, 0, COIN_RADIUS * 0.55, 0, Math.PI * 2);
+                pen.stroke();
+                pen.restore();
+            }
+        }
+
+        function drawPlayer(game) {
+            const player = game.player;
+            if (player.isDucked()) {
+                // Khối lép: dẹt và bè ra, nằm sát đất
+                const flatWidth = PLAYER_SIZE + 8;
+                const flatLeft = PLAYER_X - 4;
+                const flatTop = player.getBottom() - DUCK_HEIGHT;
+                pen.fillStyle = BLUE;
+                pen.fillRect(flatLeft + 4, flatTop + 4, flatWidth, DUCK_HEIGHT);
+                pen.fillStyle = INK;
+                pen.fillRect(flatLeft, flatTop, flatWidth, DUCK_HEIGHT);
+                pen.fillStyle = PAPER_LIGHT;
+                pen.fillRect(flatLeft + 7, flatTop + 5, flatWidth - 14, DUCK_HEIGHT - 10);
+                return;
+            }
+            const rect = player.getRect();
+            const centerX = rect.x + PLAYER_SIZE / 2;
+            const centerY = rect.y + PLAYER_SIZE / 2;
+            const angle = -player.angle * Math.PI / 180;
+
+            // Vệt bóng phía sau khi đang bay
+            if (!player.onGround) {
+                for (let i = 1; i <= 3; i++) {
+                    pen.save();
+                    pen.globalAlpha = 0.16 * (4 - i);
+                    pen.translate(centerX - i * 9, centerY - player.velocity * i * 0.6);
+                    pen.rotate(angle + i * 0.15);
+                    pen.fillStyle = BLUE;
+                    pen.fillRect(-PLAYER_SIZE / 2, -PLAYER_SIZE / 2, PLAYER_SIZE, PLAYER_SIZE);
+                    pen.restore();
+                }
+            }
+
+            pen.save();
+            pen.translate(centerX, centerY);
+            pen.rotate(angle);
+            pen.fillStyle = BLUE;
+            pen.fillRect(-PLAYER_SIZE / 2 + 4, -PLAYER_SIZE / 2 + 4, PLAYER_SIZE, PLAYER_SIZE);     // lớp in lệch
+            pen.fillStyle = INK;
+            pen.fillRect(-PLAYER_SIZE / 2, -PLAYER_SIZE / 2, PLAYER_SIZE, PLAYER_SIZE);
+            pen.fillStyle = PAPER_LIGHT;
+            pen.fillRect(-PLAYER_SIZE / 2 + 8, -PLAYER_SIZE / 2 + 8, PLAYER_SIZE - 16, PLAYER_SIZE - 16);
+            pen.fillStyle = INK;
+            pen.fillRect(-4, -4, 8, 8);
+            pen.restore();
+
+            if (player.doubleFlash > 0) {
+                // Vòng hồng to dần khi bật cú nhảy thứ hai
+                pen.save();
+                pen.strokeStyle = PALM_INK;
+                pen.lineWidth = 5;
+                pen.globalAlpha = player.doubleFlash / 12;
+                pen.beginPath();
+                pen.arc(centerX, centerY, PLAYER_SIZE / 2 + (12 - player.doubleFlash) * 3, 0, Math.PI * 2);
+                pen.stroke();
+                pen.restore();
+            }
+        }
+
+        function drawWarning(gesture, time) {
+            // Cờ báo ở mép phải: hình bàn tay + chữ, màu theo cử chỉ cần dùng
+            let bob = Math.sin(time / 110) * 4;
+            if (REDUCED_MOTION) {
+                bob = 0;
+            }
+            const right = SCREEN_WIDTH - 12;
+            const top = 26 + bob;
+            pen.font = "800 25px " + FONT;
+            const width = Math.max(178, 76 + pen.measureText(WARNING_TEXTS[gesture]).width);   // cờ dài theo chữ
+            const height = 58;
+            const left = right - width;
+            pen.save();
+            pen.fillStyle = INK;
+            pen.fillRect(left + 5, top + 5, width, height);
+            pen.fillStyle = GESTURE_INKS[gesture];
+            pen.fillRect(left, top, width, height);
+            pen.strokeStyle = INK;
+            pen.lineWidth = 3;
+            pen.strokeRect(left + 1.5, top + 1.5, width - 3, height - 3);
+            pen.fillStyle = PAPER_LIGHT;
+            pen.beginPath();
+            pen.arc(left + 31, top + height / 2, 21, 0, Math.PI * 2);
+            pen.fill();
+            pen.stroke();
+            drawHandIllustration(pen, POSES[gesture], left + 14, top + height / 2 - 17, 34, GESTURE_INKS[gesture], false);
+            pen.fillStyle = INK;
+            pen.font = "800 25px " + FONT;
+            pen.textBaseline = "middle";
+            pen.textAlign = "left";
+            pen.fillText(WARNING_TEXTS[gesture], left + 60, top + height / 2 + 1);
+            pen.restore();
+        }
+
+        function drawLevelStamp(level, age) {
+            // Con dấu "Cấp N" hiện 1.6 giây khi lên cấp
+            const life = 1600;
+            if (age > life) {
+                return;
+            }
+            let alpha = 1;
+            if (age > life - 400) {
+                alpha = (life - age) / 400;
+            }
+            let scale = 1;
+            if (age < 160 && !REDUCED_MOTION) {
+                scale = 1.6 - (age / 160) * 0.6;    // "đóng dấu": to rồi thu về
+            }
+            pen.save();
+            pen.globalAlpha = alpha;
+            pen.translate(SCREEN_WIDTH / 2, 120);
+            pen.rotate(-0.06);
+            pen.scale(scale, scale);
+            pen.font = "800 54px " + FONT;
+            pen.textAlign = "center";
+            pen.textBaseline = "middle";
+            const text = "Cấp " + level;
+            const width = pen.measureText(text).width + 44;
+            pen.fillStyle = INK;
+            pen.fillRect(-width / 2 + 6, -36 + 6, width, 72);
+            pen.fillStyle = ONE_INK;
+            pen.fillRect(-width / 2, -36, width, 72);
+            pen.strokeStyle = INK;
+            pen.lineWidth = 4;
+            pen.strokeRect(-width / 2 + 2, -34, width - 4, 68);
+            pen.fillStyle = INK;
+            pen.fillText(text, 0, 3);
+            pen.restore();
+        }
+
+        // ---------- Hạt hiệu ứng (bụi, mảnh vỡ, chấm tram) ----------
+        let particles = [];
+        let floatingTexts = [];
+        let shakeAmount = 0;
+
+        function addParticles(count, x, y, colors, spread, upward, size) {
+            if (REDUCED_MOTION) {
+                count = Math.ceil(count / 3);
+            }
+            for (let i = 0; i < count; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const speed = Math.random() * spread;
+                particles.push({
+                    x: x,
+                    y: y,
+                    vx: Math.cos(angle) * speed,
+                    vy: Math.sin(angle) * speed - upward,
+                    size: size * (0.6 + Math.random() * 0.8),
+                    color: randomChoice(colors),
+                    life: 1,
+                    square: Math.random() < 0.5,
+                    spin: Math.random() * 6
+                });
+            }
+        }
+
+        function handleGameEvents(game, now) {
+            // Đổi sự kiện trong game thành hiệu ứng + âm thanh
+            const player = game.player;
+            const feetX = PLAYER_X + PLAYER_SIZE / 2;
+            const feetY = player.getBottom();
+            for (const event of game.events) {
+                if (event.type === "jump") {
+                    addParticles(7, feetX, feetY, [BLUE, INK], 2.2, 0.6, 4);
+                    sound.play("jump");
+                } else if (event.type === "double") {
+                    addParticles(12, feetX, feetY - PLAYER_SIZE / 2, [PALM_INK, INK], 3.4, 0, 4.5);
+                    sound.play("double");
+                } else if (event.type === "land") {
+                    addParticles(8, feetX, feetY, [INK, BLUE_MID], 2.6, 1.2, 3.5);
+                } else if (event.type === "duck") {
+                    addParticles(6, feetX, feetY, [FIST_INK, INK], 2.4, 0.4, 3.5);
+                    sound.play("duck");
+                } else if (event.type === "coin") {
+                    addParticles(6, event.x, event.y, [BLUE, BLUE_MID], 2.4, 0.4, 3.5);
+                    floatingTexts.push({ x: event.x, y: event.y - 14, text: "+" + COIN_POINTS, life: 1 });
+                    sound.play("coin");
+                } else if (event.type === "crash") {
+                    addParticles(34, feetX, feetY - PLAYER_SIZE / 2, [INK, BLUE, PALM_INK, ONE_INK, FIST_INK], 7, 3, 7);
+                    if (!REDUCED_MOTION) {
+                        shakeAmount = 12;
+                    }
+                    sound.play("crash");
+                } else if (event.type === "level") {
+                    levelStampTime = now;
+                    levelStampValue = event.level;
+                    sound.play("level");
+                }
+            }
+            game.events = [];
+        }
+
+        function updateParticles(steps, speed) {
+            const kept = [];
+            for (const particle of particles) {
+                for (let i = 0; i < steps; i++) {
+                    particle.x = particle.x + particle.vx - speed * 0.3;
+                    particle.y = particle.y + particle.vy;
+                    particle.vy = particle.vy + 0.25;
+                    particle.life = particle.life - 0.025;
+                }
+                if (particle.life > 0) {
+                    kept.push(particle);
+                }
+            }
+            particles = kept;
+
+            const keptTexts = [];
+            for (const item of floatingTexts) {
+                for (let i = 0; i < steps; i++) {
+                    item.y = item.y - 0.8;
+                    item.life = item.life - 0.03;
+                }
+                if (item.life > 0) {
+                    keptTexts.push(item);
+                }
+            }
+            floatingTexts = keptTexts;
+        }
+
+        function drawParticles() {
+            for (const particle of particles) {
+                pen.save();
+                pen.globalAlpha = Math.max(particle.life, 0);
+                pen.fillStyle = particle.color;
+                if (particle.square) {
+                    pen.translate(particle.x, particle.y);
+                    pen.rotate(particle.spin * (1 - particle.life));
+                    pen.fillRect(-particle.size / 2, -particle.size / 2, particle.size, particle.size);
+                } else {
+                    pen.beginPath();
+                    pen.arc(particle.x, particle.y, particle.size / 2, 0, Math.PI * 2);
+                    pen.fill();
+                }
+                pen.restore();
+            }
+            for (const item of floatingTexts) {
+                pen.save();
+                pen.globalAlpha = Math.max(item.life, 0);
+                pen.fillStyle = INK;
+                pen.font = "800 20px " + FONT;
+                pen.textAlign = "center";
+                pen.fillText(item.text, item.x, item.y);
+                pen.restore();
+            }
+        }
+
+        let levelStampTime = -100000;
+        let levelStampValue = 1;
+
+        function renderGame(game, now) {
+            if (gameCanvas.width === 0) {
+                resizeGameCanvas();
+            }
+            let shakeX = 0;
+            let shakeY = 0;
+            if (shakeAmount > 0.3) {
+                shakeX = (Math.random() - 0.5) * shakeAmount;
+                shakeY = (Math.random() - 0.5) * shakeAmount;
+                shakeAmount = shakeAmount * 0.88;
+            }
+            pen.setTransform(renderScale, 0, 0, renderScale, shakeX * renderScale, shakeY * renderScale);
+
+            const scroll = game.distance;
+            drawBackground(scroll);
+            drawGround(game, scroll);
+            drawCoins(game, now);
+            drawObstacles(game);
+            if (!game.gameOver) {
+                drawPlayer(game);
+            }
+            drawParticles();
+
+            const warning = game.getWarning();
+            if (warning !== null && !game.gameOver) {
+                drawWarning(warning, now);
+            }
+            drawLevelStamp(levelStampValue, now - levelStampTime);
+        }
+
+        // =================================================================
+        //  9. BÀN TAY MẪU Ở MÀN HÌNH CHÀO (lần lượt nắm, 1 ngón, 2 ngón, xòe)
+        // =================================================================
+        const heroCanvas = document.getElementById("hero-canvas");
+        const heroPen = heroCanvas.getContext("2d");
+        const heroPill = document.getElementById("hero-pill");
+        const heroAction = document.getElementById("hero-action");
+        const gestureListItems = document.querySelectorAll("#gesture-list li");
+        const HERO_HOLD_MS = 1500;          // giữ mỗi cử chỉ 1.5 giây
+        const HERO_MOVE_MS = 420;           // chuyển sang cử chỉ sau trong 0.42 giây
+        const HERO_ACTIONS = ["chạy bình thường", "nhảy", "nhảy đôi", "lép xuống"];
+        const HERO_NAMES = ["Nắm tay", "1 ngón", "2 ngón", "Xòe tay"];
+        const HERO_COUNT = 4;               // bàn tay mẫu lần lượt làm 4 cử chỉ dùng khi chơi
+        let heroCurrent = -1;
+
+        function drawHero(now) {
+            const cycle = HERO_HOLD_MS + HERO_MOVE_MS;
+            const total = cycle * HERO_COUNT;
+            const t = now % total;
+            const index = Math.floor(t / cycle);
+            const inCycle = t - index * cycle;
+            const next = (index + 1) % HERO_COUNT;
+
+            let points = POSES[index];
+            if (inCycle > HERO_HOLD_MS) {
+                let amount = (inCycle - HERO_HOLD_MS) / HERO_MOVE_MS;
+                if (REDUCED_MOTION) {
+                    amount = 1;
+                }
+                points = blendPoses(POSES[index], POSES[next], easeInOut(amount));
+            }
+
+            if (index !== heroCurrent) {
+                heroCurrent = index;
+                heroPill.textContent = HERO_NAMES[index];
+                heroPill.style.background = GESTURE_INKS[index];
+                heroAction.textContent = HERO_ACTIONS[index];
+                for (const item of gestureListItems) {
+                    item.classList.toggle("is-current", Number(item.dataset.gesture) === index);
+                }
+            }
+
+            const size = heroCanvas.width;
+            heroPen.clearRect(0, 0, size, size);
+
+            // Đĩa chấm tram màu cử chỉ phía sau bàn tay
+            heroPen.save();
+            heroPen.globalCompositeOperation = "multiply";
+            heroPen.fillStyle = GESTURE_INKS[index];
+            const center = size / 2;
+            const radius = size * 0.44;
+            const spacing = 16;
+            for (let y = 0; y < size; y = y + spacing) {
+                for (let x = 0; x < size; x = x + spacing) {
+                    const px = x + ((y / spacing) % 2) * (spacing / 2);
+                    const distance = Math.hypot(px - center, y - center);
+                    if (distance > radius) {
+                        continue;
+                    }
+                    const dot = 6.4 * (1 - distance / radius) + 1;
+                    heroPen.beginPath();
+                    heroPen.arc(px, y, dot, 0, Math.PI * 2);
+                    heroPen.fill();
+                }
+            }
+            heroPen.restore();
+
+            drawHandIllustration(heroPen, points, size * 0.06, size * 0.05, size * 0.88, PAPER_LIGHT, true);
+        }
+
+        // =================================================================
+        //  10. ĐIỀU KHIỂN: TAY (bộ não AI), BÀN PHÍM, CẢM ỨNG
+        // =================================================================
+        let controlMode = "keyboard";       // "camera" hoặc "keyboard"
+        let brainReady = false;             // bộ não đã mở webcam và chạy chưa
+        let calibrated = false;             // đã qua bước khởi động tay chưa
+        const keysDown = {};
+        let touchJump = false;
+        let touchDouble = false;
+        let touchDuck = false;
+
+        function brainState() {
+            if (brainReady) {
+                return window.GestureBrain.getState();
+            }
+            return null;
+        }
+
+        function readAction() {
+            // Gộp tay, bàn phím và nút cảm ứng thành 1 hành động
+            let action = ACTION_RUN;
+            const state = brainState();
+            if (controlMode === "camera" && state !== null) {
+                action = state.action;
+            }
+            if (keysDown["ArrowDown"] || keysDown["KeyS"] || touchDuck) {
+                action = ACTION_DUCK;
+            } else if (keysDown["ArrowUp"] || touchDouble) {
+                action = ACTION_DOUBLE;
+            } else if ((keysDown["Space"] || touchJump) && action === ACTION_RUN) {
+                action = ACTION_SINGLE;
+            }
+            return action;
+        }
+
+        // ---------- Vẽ hình webcam kiểu in 2 màu + 21 điểm bàn tay ----------
+        function drawCameraView(canvas, context) {
+            const width = canvas.width;
+            const height = canvas.height;
+            const source = window.GestureBrain.getCameraCanvas();
+            context.save();
+            context.filter = "grayscale(1) contrast(1.15) brightness(1.06)";
+            context.drawImage(source, 0, 0, width, height);
+            context.filter = "none";
+            context.globalCompositeOperation = "multiply";      // vùng sáng thành xanh nhạt
+            context.fillStyle = "#C9D1FF";
+            context.fillRect(0, 0, width, height);
+            context.globalCompositeOperation = "screen";        // vùng tối thành mực chàm
+            context.fillStyle = "#23266B";
+            context.fillRect(0, 0, width, height);
+            context.restore();
+
+            const state = window.GestureBrain.getState();
+            if (state.landmarks !== null) {
+                // Toạ độ điểm từ 0..1 -> điểm ảnh trên khung webcam
+                const points = [];
+                for (const landmark of state.landmarks) {
+                    points.push([landmark.x * width, landmark.y * height]);
+                }
+                let color = OTHER_INK;
+                if (state.classIndex >= 0) {
+                    color = CLASS_INKS[state.classIndex];
+                }
+                drawLiveSkeleton(context, points, color, Math.max(3, width / 90));
+            }
+        }
+
+        // ---------- Bảng "AI đang thấy" ----------
+        const classRows = document.getElementById("class-rows");
+        const classBarFills = [];
+        const classPercents = [];
+        const commandBox = document.getElementById("command");
+        const commandValue = document.getElementById("command-value");
+        const CLASS_LABELS = ["Chạy", "1 ngón", "2 ngón", "Xòe tay", "Cái xuống", "Cái lên"];
+
+        function buildClassRows() {
+            for (let i = 0; i < CLASS_LABELS.length; i++) {
+                const row = document.createElement("li");
+                row.className = "class-row";
+                const glyph = document.createElement("span");
+                glyph.className = "glyph";
+                glyph.innerHTML = handGlyphSvg(POSES[i], CLASS_INKS[i], false);
+                const name = document.createElement("span");
+                name.textContent = CLASS_LABELS[i];
+                const percent = document.createElement("span");
+                percent.className = "class-percent";
+                percent.textContent = "0%";
+                const bar = document.createElement("div");
+                bar.className = "class-bar";
+                const fill = document.createElement("div");
+                fill.style.background = CLASS_INKS[i];
+                bar.appendChild(fill);
+                row.appendChild(glyph);
+                row.appendChild(name);
+                row.appendChild(percent);
+                row.appendChild(bar);
+                classRows.appendChild(row);
+                classBarFills.push(fill);
+                classPercents.push(percent);
+            }
+        }
+
+        let shownCommand = -1;
+
+        function showCommand(action) {
+            if (action === shownCommand) {
+                return;
+            }
+            shownCommand = action;
+            commandValue.textContent = ACTION_NAMES[action];
+            commandBox.style.background = GESTURE_INKS[action];
+        }
+
+        function onBrainUpdate(state) {
+            // Bộ não gọi hàm này mỗi lần đoán xong một khung hình webcam
+            for (let i = 0; i < classBarFills.length; i++) {
+                let probability = 0;
+                if (state.handFound && i < state.probabilities.length) {
+                    probability = state.probabilities[i];
+                }
+                classBarFills[i].style.width = (probability * 100) + "%";
+                classPercents[i].textContent = Math.round(probability * 100) + "%";
+            }
+        }
+
+        // ---------- Bàn phím ----------
+        document.addEventListener("keydown", function (event) {
+            keysDown[event.code] = true;
+            if (event.code === "Space" || event.code === "ArrowUp" || event.code === "ArrowDown") {
+                if (currentScreen === "game") {
+                    event.preventDefault();     // không cho trang cuộn khi chơi
+                }
+            }
+            if (currentScreen !== "game") {
+                return;
+            }
+            if (event.code === "KeyP" || event.code === "Escape") {
+                if (phase === "playing") {
+                    pauseGame();
+                } else if (phase === "paused") {
+                    resumeGame();
+                }
+            }
+            if (event.code === "KeyM") {
+                toggleSound();
+            }
+            if (phase === "over" && (event.code === "Space" || event.code === "Enter") && performance.now() - overTime > 600) {
+                event.preventDefault();
+                startRound();
+            }
+            if (phase === "paused" && event.code === "Enter") {
+                event.preventDefault();
+                resumeGame();
+            }
+        });
+
+        document.addEventListener("keyup", function (event) {
+            keysDown[event.code] = false;
+        });
+
+        // ---------- Nút cảm ứng (chế độ bàn phím trên điện thoại) ----------
+        function bindHoldButton(button, onChange) {
+            button.addEventListener("pointerdown", function (event) {
+                event.preventDefault();
+                onChange(true);
+            });
+            button.addEventListener("pointerup", function () {
+                onChange(false);
+            });
+            button.addEventListener("pointerleave", function () {
+                onChange(false);
+            });
+            button.addEventListener("pointercancel", function () {
+                onChange(false);
+            });
+        }
+
+        bindHoldButton(document.getElementById("touch-jump"), function (pressed) {
+            touchJump = pressed;
+        });
+        bindHoldButton(document.getElementById("touch-double"), function (pressed) {
+            touchDouble = pressed;
+        });
+        bindHoldButton(document.getElementById("touch-duck"), function (pressed) {
+            touchDuck = pressed;
+        });
+
+        // =================================================================
+        //  11. CÁC MÀN HÌNH VÀ LUỒNG CHƠI
+        // =================================================================
+        let currentScreen = "title";
+        let phase = "idle";                 // "countdown", "playing", "paused", "over"
+        let game = new Game();
+        let bestScore = Number(readStorage("prismDashBest", "0")) || 0;
+        let countdownStart = 0;
+        let overTime = 0;
+        let restartHoldMs = 0;
+        let handMissingMs = 0;
+        let lastTime = null;
+        let leftoverMs = 0;
+
+        const screens = {
+            title: document.getElementById("screen-title"),
+            loading: document.getElementById("screen-loading"),
+            error: document.getElementById("screen-error"),
+            calibrate: document.getElementById("screen-calibrate"),
+            game: document.getElementById("screen-game")
+        };
+
+        function showScreen(name) {
+            for (const key in screens) {
+                screens[key].classList.toggle("is-active", key === name);
+            }
+            currentScreen = name;
+            window.scrollTo(0, 0);
+            if (name === "game") {
+                resizeGameCanvas();
+            }
+            if (name === "title") {
+                updateTitleBest();
+            }
+        }
+
+        function updateTitleBest() {
+            const line = document.getElementById("title-best");
+            if (bestScore > 0) {
+                line.hidden = false;
+                line.textContent = "Kỷ lục trên máy này: " + bestScore + " điểm";
+            } else {
+                line.hidden = true;
+            }
+            const startButton = document.getElementById("start-camera");
+            if (brainReady) {
+                startButton.textContent = "Chơi bằng tay";
+            } else {
+                startButton.textContent = "Bật webcam và chơi";
+            }
+        }
+
+        function showError(title, message) {
+            document.getElementById("error-title").textContent = title;
+            document.getElementById("error-message").textContent = message;
+            showScreen("error");
+        }
+
+        async function startCameraMode() {
+            sound.prepare();
+            controlMode = "camera";
+            if (brainReady) {
+                if (calibrated) {
+                    enterGame();
+                } else {
+                    startCalibration();
+                }
+                return;
+            }
+            if (window.GestureBrain === undefined) {
+                showError("Thiếu bộ não AI", "Không tìm thấy file gesture_brain.js. Đặt file này cùng thư mục với trang game rồi mở lại trang.");
+                return;
+            }
+            if (window.GESTURE_WEIGHTS === undefined) {
+                showError("Thiếu model", "Không tìm thấy file model/gesture_weights.js. Chạy python train.py để tạo file này rồi mở lại trang.");
+                return;
+            }
+            showScreen("loading");
+            try {
+                await window.GestureBrain.start({ onUpdate: onBrainUpdate });
+                brainReady = true;
+                if (currentScreen === "loading") {
+                    startCalibration();     // chỉ chuyển màn nếu người chơi vẫn đang chờ (chưa chuyển sang bàn phím)
+                }
+            } catch (error) {
+                let message = "Trình duyệt chưa cho dùng camera, hoặc máy chưa kết nối Internet để tải AI. Hãy cho phép dùng camera rồi thử lại, hoặc chơi bằng bàn phím.";
+                if (error && error.name === "NotAllowedError") {
+                    message = "Bạn đã chặn quyền dùng camera. Bấm biểu tượng ổ khóa cạnh thanh địa chỉ, cho phép camera, rồi bấm Thử lại.";
+                } else if (error && error.name === "NotFoundError") {
+                    message = "Máy không có webcam, hoặc webcam đang bị ứng dụng khác dùng. Đóng ứng dụng đó rồi thử lại.";
+                }
+                showError("Chưa mở được webcam", message);
+            }
+        }
+
+        function startKeyboardMode() {
+            sound.prepare();
+            controlMode = "keyboard";
+            enterGame();
+        }
+
+        // ---------- Khởi động tay ----------
+        const CALIBRATION_HOLD_MS = 600;    // giữ cử chỉ 0.6 giây thì đạt
+        const steps = document.querySelectorAll("#steps .step");
+        const calibrateCanvas = document.getElementById("calibrate-canvas");
+        const calibratePen = calibrateCanvas.getContext("2d");
+        let calibrationStep = 0;
+        let calibrationHoldMs = 0;
+        let calibrationDoneTime = 0;
+
+        function startCalibration() {
+            calibrationStep = 0;
+            calibrationHoldMs = 0;
+            calibrationDoneTime = 0;
+            document.getElementById("ready-stamp").hidden = true;
+            for (let i = 0; i < steps.length; i++) {
+                steps[i].classList.remove("is-done");
+                steps[i].classList.toggle("is-current", i === 0);
+                steps[i].querySelector(".ring-progress").style.strokeDashoffset = "201";
+                steps[i].querySelector(".step-status").textContent = "Chờ cử chỉ";
+            }
+            steps[0].querySelector(".step-status").textContent = "Làm ngay bây giờ";
+            showScreen("calibrate");
+        }
+
+        function updateCalibration(deltaMs, now) {
+            if (calibrationStep >= steps.length) {
+                if (now - calibrationDoneTime > 900) {
+                    calibrated = true;
+                    enterGame();
+                }
+                return;
+            }
+            const state = brainState();
+            const step = steps[calibrationStep];
+            let matching = false;
+            const target = Number(step.dataset.target);        // lớp cần làm ở bước này
+            if (state !== null && state.handFound && state.classIndex === target && state.confidence >= 0.8) {
+                matching = true;
+            }
+            if (matching) {
+                calibrationHoldMs = calibrationHoldMs + deltaMs;
+                step.querySelector(".step-status").textContent = "Giữ nguyên...";
+            } else {
+                calibrationHoldMs = Math.max(0, calibrationHoldMs - deltaMs * 2);
+                if (state !== null && !state.handFound) {
+                    step.querySelector(".step-status").textContent = "Chưa thấy tay phải";
+                } else {
+                    step.querySelector(".step-status").textContent = "Làm ngay bây giờ";
+                }
+            }
+            const progress = Math.min(1, calibrationHoldMs / CALIBRATION_HOLD_MS);
+            step.querySelector(".ring-progress").style.strokeDashoffset = String(201 * (1 - progress));
+
+            if (progress >= 1) {
+                step.classList.remove("is-current");
+                step.classList.add("is-done");
+                step.querySelector(".step-status").textContent = "Xong";
+                sound.play("step");
+                calibrationStep = calibrationStep + 1;
+                calibrationHoldMs = 0;
+                if (calibrationStep < steps.length) {
+                    steps[calibrationStep].classList.add("is-current");
+                    steps[calibrationStep].querySelector(".step-status").textContent = "Làm ngay bây giờ";
+                } else {
+                    calibrationDoneTime = now;
+                    document.getElementById("ready-stamp").hidden = false;
+                }
+            }
+        }
+
+        // ---------- Vào game ----------
+        function enterGame() {
+            document.getElementById("panel-camera").hidden = controlMode !== "camera";
+            document.getElementById("panel-keyboard").hidden = controlMode === "camera";
+            const isTouch = window.matchMedia("(pointer: coarse)").matches;
+            document.getElementById("touch-controls").classList.toggle("is-active", controlMode === "keyboard" && isTouch);
+            document.getElementById("over-hint").hidden = controlMode !== "camera";
+            showScreen("game");
+            startRound();
+        }
+
+        function setOverlay(name) {
+            document.getElementById("overlay-countdown").classList.toggle("is-active", name === "countdown");
+            document.getElementById("overlay-pause").classList.toggle("is-active", name === "pause");
+            document.getElementById("overlay-over").classList.toggle("is-active", name === "over");
+        }
+
+        function startRound() {
+            game = new Game();
+            particles = [];
+            floatingTexts = [];
+            levelStampTime = -100000;
+            restartHoldMs = 0;
+            handMissingMs = 0;
+            phase = "countdown";
+            countdownStart = performance.now();
+            lastCountdownNumber = -1;
+            setOverlay("countdown");
+            updateHud(true);
+        }
+
+        const COUNTDOWN_STEP_MS = 600;
+        let lastCountdownNumber = -1;
+
+        function updateCountdown(now) {
+            const elapsed = now - countdownStart;
+            const index = Math.floor(elapsed / COUNTDOWN_STEP_MS);     // 0, 1, 2 -> 3, 2, 1; 3 -> "Chạy!"
+            const text = document.getElementById("countdown-text");
+            if (index !== lastCountdownNumber) {
+                lastCountdownNumber = index;
+                if (index < 3) {
+                    text.textContent = String(3 - index);
+                    sound.play("tick");
+                } else if (index === 3) {
+                    text.textContent = "Chạy!";
+                    sound.play("go");
+                }
+            }
+            if (elapsed > COUNTDOWN_STEP_MS * 3 + 350) {
+                phase = "playing";
+                setOverlay("none");
+                leftoverMs = 0;
+            }
+        }
+
+        function pauseGame() {
+            if (phase !== "playing") {
+                return;
+            }
+            phase = "paused";
+            setOverlay("pause");
+            document.getElementById("resume-button").focus();
+        }
+
+        function resumeGame() {
+            if (phase !== "paused") {
+                return;
+            }
+            // Đếm ngược ngắn trước khi chạy tiếp để kịp đặt tay
+            phase = "countdown";
+            countdownStart = performance.now() - COUNTDOWN_STEP_MS;   // bắt đầu từ số 2
+            lastCountdownNumber = -1;
+            setOverlay("countdown");
+        }
+
+        function finishRound(now) {
+            phase = "over";
+            overTime = now;
+            restartHoldMs = 0;
+            const score = game.getScore();
+            let isNewBest = false;
+            if (score > bestScore) {
+                bestScore = score;
+                isNewBest = true;
+                writeStorage("prismDashBest", String(bestScore));
+            }
+            const info = describeCrash(game.crashCause);
+            document.getElementById("over-title").textContent = info.title;
+            const bestCell = document.getElementById("over-best-cell");
+            bestCell.classList.toggle("is-new", isNewBest);
+            if (isNewBest) {
+                document.getElementById("over-best-label").textContent = "Kỷ lục mới";
+            } else {
+                document.getElementById("over-best-label").textContent = "Kỷ lục";
+            }
+            document.getElementById("over-tip").textContent = info.tip;
+            document.getElementById("over-mark").style.background = info.ink;
+            document.getElementById("over-score").textContent = String(score);
+            document.getElementById("over-coins").textContent = String(game.coinCount);
+            document.getElementById("over-level").textContent = String(game.getLevel());
+            document.getElementById("over-best").textContent = String(bestScore);
+            document.getElementById("restart-button").style.setProperty("--hold", "0");
+            setTimeout(function () {
+                if (phase === "over") {
+                    setOverlay("over");
+                    document.getElementById("restart-button").focus();
+                }
+            }, 450);    // chờ mảnh vỡ bay một chút rồi mới hiện bảng
+            updateHud(true);
+        }
+
+        function updateHold(holdMs, deltaMs, active) {
+            // Đếm thời gian giữ cử chỉ: đang giữ thì tăng, buông ra thì giảm nhanh về 0
+            if (active) {
+                return holdMs + deltaMs;
+            }
+            return Math.max(0, holdMs - deltaMs * 2);
+        }
+
+        function updateRestartByGesture(deltaMs, now) {
+            // Chế độ webcam: giữ ngón cái lên 0.6 giây để chơi lại, không cần chạm chuột
+            if (controlMode !== "camera" || now - overTime < 900) {
+                return;
+            }
+            restartHoldMs = updateHold(restartHoldMs, deltaMs, readAction() === ACTION_RESUME);
+            const progress = Math.min(1, restartHoldMs / RESUME_HOLD_MS);
+            document.getElementById("restart-button").style.setProperty("--hold", String(progress));
+            if (progress >= 1) {
+                startRound();
+            }
+        }
+
+        let pauseHoldMs = 0;
+        let resumeHoldMs = 0;
+
+        function updatePauseByGesture(deltaMs, action) {
+            // Đang chơi: giữ ngón cái xuống 0.9 giây để tạm dừng (nút tạm dừng tô dần cho biết)
+            pauseHoldMs = updateHold(pauseHoldMs, deltaMs, action === ACTION_PAUSE);
+            const progress = Math.min(1, pauseHoldMs / PAUSE_HOLD_MS);
+            document.getElementById("pause-button").style.setProperty("--hold", String(progress));
+            if (progress >= 1) {
+                pauseHoldMs = 0;
+                document.getElementById("pause-button").style.setProperty("--hold", "0");
+                pauseGame();
+            }
+        }
+
+        function updateResumeByGesture(deltaMs, action) {
+            // Đang tạm dừng: giữ ngón cái lên 0.6 giây để chơi tiếp
+            resumeHoldMs = updateHold(resumeHoldMs, deltaMs, action === ACTION_RESUME);
+            const progress = Math.min(1, resumeHoldMs / RESUME_HOLD_MS);
+            document.getElementById("resume-button").style.setProperty("--hold", String(progress));
+            if (progress >= 1) {
+                resumeHoldMs = 0;
+                document.getElementById("resume-button").style.setProperty("--hold", "0");
+                resumeGame();
+            }
+        }
+
+        // ---------- HUD ----------
+        const hudScore = document.getElementById("hud-score");
+        const hudCoins = document.getElementById("hud-coins");
+        const hudLevel = document.getElementById("hud-level");
+        const hudLevelBar = document.getElementById("hud-level-bar");
+        const hudBest = document.getElementById("hud-best");
+        let hudCache = "";
+
+        function updateHud(force) {
+            const score = game.getScore();
+            const key = score + "|" + game.coinCount + "|" + bestScore;
+            if (!force && key === hudCache) {
+                return;     // không đổi thì không cập nhật trang, đỡ tốn sức máy
+            }
+            hudCache = key;
+            hudScore.textContent = String(score);
+            hudCoins.textContent = String(game.coinCount);
+            hudLevel.textContent = String(game.getLevel());
+            hudLevelBar.style.width = ((score % POINTS_PER_LEVEL) / POINTS_PER_LEVEL * 100) + "%";
+            hudBest.textContent = String(Math.max(bestScore, score));
+        }
+
+        // ---------- Âm thanh ----------
+        const soundButtons = document.querySelectorAll(".sound-toggle");
+
+        function showSoundState() {
+            for (const button of soundButtons) {
+                button.setAttribute("aria-pressed", String(sound.enabled));
+            }
+        }
+
+        function toggleSound() {
+            sound.enabled = !sound.enabled;
+            writeStorage("prismDashSound", sound.enabled ? "on" : "off");
+            sound.prepare();
+            showSoundState();
+        }
+
+        for (const button of soundButtons) {
+            button.addEventListener("click", toggleSound);
+        }
+
+        // ---------- Gắn các nút ----------
+        document.getElementById("start-camera").addEventListener("click", startCameraMode);
+        document.getElementById("start-keyboard").addEventListener("click", startKeyboardMode);
+        document.getElementById("error-retry").addEventListener("click", startCameraMode);
+        document.getElementById("error-keyboard").addEventListener("click", startKeyboardMode);
+        document.getElementById("loading-keyboard").addEventListener("click", startKeyboardMode);
+        document.getElementById("error-home").addEventListener("click", function () {
+            showScreen("title");
+        });
+        document.getElementById("calibrate-skip").addEventListener("click", function () {
+            calibrated = true;
+            enterGame();
+        });
+        document.getElementById("pause-button").addEventListener("click", pauseGame);
+        document.getElementById("resume-button").addEventListener("click", resumeGame);
+        document.getElementById("restart-button").addEventListener("click", startRound);
+
+        function goHome() {
+            phase = "idle";
+            setOverlay("none");
+            showScreen("title");
+        }
+
+        document.getElementById("pause-home").addEventListener("click", goHome);
+        document.getElementById("over-home").addEventListener("click", goHome);
+
+        // Chuyển sang tab khác khi đang chơi -> tự tạm dừng
+        document.addEventListener("visibilitychange", function () {
+            if (document.hidden && phase === "playing") {
+                pauseGame();
+            }
+        });
+
+        // =================================================================
+        //  12. VÒNG LẶP CHÍNH (khoảng 60 lần mỗi giây)
+        // =================================================================
+        const panelCanvas = document.getElementById("panel-canvas");
+        const panelPen = panelCanvas.getContext("2d");
+        const handLost = document.getElementById("hand-lost");
+
+        function mainLoop(now) {
+            let deltaMs = 0;
+            if (lastTime !== null) {
+                deltaMs = Math.min(now - lastTime, 100);    // tab bị ẩn rồi mở lại: không nhảy cóc
+            }
+            lastTime = now;
+
+            if (currentScreen === "title") {
+                drawHero(now);
+            } else if (currentScreen === "calibrate") {
+                if (brainReady) {
+                    drawCameraView(calibrateCanvas, calibratePen);
+                }
+                updateCalibration(deltaMs, now);
+            } else if (currentScreen === "game") {
+                updateGameScreen(deltaMs, now);
+            }
+
+            window.requestAnimationFrame(mainLoop);
+        }
+
+        function updateGameScreen(deltaMs, now) {
+            if (controlMode === "camera" && brainReady) {
+                drawCameraView(panelCanvas, panelPen);
+            }
+
+            const action = readAction();
+            showCommand(action);
+
+            let stepCount = 0;
+            if (phase === "countdown") {
+                updateCountdown(now);
+            } else if (phase === "playing") {
+                leftoverMs = leftoverMs + deltaMs;
+                while (leftoverMs >= STEP_MS && phase === "playing") {
+                    leftoverMs = leftoverMs - STEP_MS;
+                    game.step(action);
+                    stepCount = stepCount + 1;
+                    if (game.gameOver) {
+                        handleGameEvents(game, now);
+                        finishRound(now);
+                    }
+                }
+                handleGameEvents(game, now);
+                updateHud(false);
+            } else if (phase === "over") {
+                updateRestartByGesture(deltaMs, now);
+                stepCount = Math.round(deltaMs / STEP_MS);      // mảnh vỡ vẫn bay sau khi thua
+            } else if (phase === "paused") {
+                updateResumeByGesture(deltaMs, action);
+            }
+            if (phase === "playing") {
+                updatePauseByGesture(deltaMs, action);
+            }
+
+            // Báo "không thấy tay" nếu mất tay quá 1.2 giây khi đang chơi
+            const state = brainState();
+            if (controlMode === "camera" && state !== null && !state.handFound && (phase === "playing" || phase === "countdown")) {
+                handMissingMs = handMissingMs + deltaMs;
+            } else {
+                handMissingMs = 0;
+            }
+            handLost.classList.toggle("is-active", handMissingMs > 1200);
+
+            updateParticles(stepCount, game.getSpeed());
+            renderGame(game, now);
+        }
+
+        // =================================================================
+        //  13. KHỞI ĐỘNG TRANG
+        // =================================================================
+        (function init() {
+            // Vẽ biểu tượng bàn tay vào các ô có data-glyph
+            const glyphSlots = document.querySelectorAll("[data-glyph]");
+            for (const slot of glyphSlots) {
+                const gesture = Number(slot.dataset.glyph);
+                slot.innerHTML = handGlyphSvg(POSES[gesture], GESTURE_INKS[gesture], false);
+            }
+            const listGlyphs = document.querySelectorAll(".gesture-list .glyph");
+            for (let i = 0; i < listGlyphs.length; i++) {
+                listGlyphs[i].style.background = GESTURE_INKS[i];       // đĩa màu cử chỉ
+                listGlyphs[i].innerHTML = handGlyphSvg(POSES[i], PAPER_LIGHT, true);
+            }
+            buildClassRows();
+            showSoundState();
+            updateTitleBest();
+            window.requestAnimationFrame(mainLoop);
+        })();
+    </script>
+</body>
+
+</html>

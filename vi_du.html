@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<!-- =====================================================================
+     vi_du.html  -  Ví dụ nhỏ nhất cách dùng gesture_brain.js
+     Người làm giao diện xem file này để biết cách gọi "bộ não".
+     Bấm đúp mở file là chạy (cần Internet).
+     ===================================================================== -->
+<html lang="vi">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ví dụ dùng bộ não nhận diện cử chỉ</title>
+</head>
+
+<body style="font-family: Arial, sans-serif; text-align: center;">
+    <h2>Ví dụ dùng bộ não nhận diện cử chỉ</h2>
+    <button id="start-button">Bắt đầu</button>
+    <p id="action" style="font-size: 40px; font-weight: bold;">-</p>
+    <p id="detail"></p>
+    <div id="camera-box"></div>
+
+    <!-- 1. Nạp trọng số TRƯỚC -->
+    <script src="model/gesture_weights.js"></script>
+    <!-- 2. Nạp bộ não -->
+    <script src="gesture_brain.js"></script>
+
+    <!-- 3. Code giao diện: chỉ cần gọi GestureBrain -->
+    <script>
+        const actionText = document.getElementById("action");
+        const detailText = document.getElementById("detail");
+
+        function showResult(state) {
+            // Hàm này được bộ não gọi mỗi lần có kết quả mới
+            if (state.action === GestureBrain.ACTION_JUMP) {
+                actionText.textContent = "NHẢY";
+            } else if (state.action === GestureBrain.ACTION_DOUBLE_JUMP) {
+                actionText.textContent = "NHẢY ĐÔI";
+            } else if (state.action === GestureBrain.ACTION_DUCK) {
+                actionText.textContent = "LÉP XUỐNG";
+            } else if (state.action === GestureBrain.ACTION_PAUSE) {
+                actionText.textContent = "TẠM DỪNG";
+            } else if (state.action === GestureBrain.ACTION_RESUME) {
+                actionText.textContent = "TIẾP TỤC";
+            } else {
+                actionText.textContent = "CHẠY";
+            }
+
+            if (state.handFound) {
+                detailText.textContent = state.className + " " + Math.round(state.confidence * 100) + "%";
+            } else {
+                detailText.textContent = "Không thấy tay phải";
+            }
+        }
+
+        document.getElementById("start-button").addEventListener("click", function () {
+            GestureBrain.start({ onUpdate: showResult })
+                .then(function () {
+                    // Hiện hình webcam (đã lật như soi gương) lên trang
+                    const camera = GestureBrain.getCameraCanvas();
+                    camera.style.width = "320px";
+                    document.getElementById("camera-box").appendChild(camera);
+                })
+                .catch(function (error) {
+                    detailText.textContent = "Lỗi: " + error.message;
+                });
+        });
+    </script>
+</body>
+
+</html>
