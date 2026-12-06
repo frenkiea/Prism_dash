@@ -1,0 +1,58 @@
+BỘ NÃO NHẬN DIỆN CỬ CHỈ TAY - HƯỚNG DẪN CHO NGƯỜI LÀM GIAO DIỆN
+=================================================================
+
+BỘ NÃO LÀM GÌ
+  Mở webcam, tìm bàn tay PHẢI, đoán cử chỉ, rồi trả về hành động cho game:
+    Nắm tay / thả lỏng / không thấy tay phải -> "run"   (0, chạy bình thường)
+    1 ngón trỏ       -> "jump"         (1, nhảy)
+    2 ngón           -> "double_jump"  (2, nhảy đôi)
+    Xòe cả bàn tay   -> "duck"         (3, lép xuống)
+    Ngón cái xuống   -> "pause"        (4, tạm dừng)
+    Ngón cái lên     -> "resume"       (5, chơi tiếp / chơi lại)
+  Bộ não KHÔNG có giao diện. Giao diện (game, hiệu ứng, nút bấm...) do bạn tự làm.
+
+CÁC FILE
+  model/gesture_weights.js - trọng số model (train.py tạo ra, thay file này khi có model mới)
+  gesture_brain.js         - bộ não
+  vi_du.html               - ví dụ nhỏ nhất cách dùng, bấm đúp để chạy thử
+
+CÁCH NẠP VÀO TRANG CỦA BẠN (đúng thứ tự)
+  <script src="model/gesture_weights.js"></script>
+  <script src="gesture_brain.js"></script>
+
+CÁC HÀM
+  GestureBrain.start({ onUpdate: hamCuaBan })
+      Tải MediaPipe, mở webcam, bắt đầu nhận diện. Trả về Promise.
+      Phải gọi khi người dùng BẤM NÚT (trình duyệt yêu cầu, nhất là iPhone).
+      onUpdate (không bắt buộc): được gọi mỗi khi có kết quả mới, nhận vào "state".
+
+  GestureBrain.getState()
+      Lấy kết quả mới nhất bất cứ lúc nào (ví dụ đọc trong vòng lặp game).
+
+  GestureBrain.getCameraCanvas()
+      Trả về một <canvas> chứa hình webcam đã lật như soi gương (640x480).
+      Có thể gắn thẳng vào trang, hoặc vẽ lại bằng drawImage.
+
+  GestureBrain.stop()
+      Dừng nhận diện và tắt webcam.
+
+  Hằng số: GestureBrain.ACTION_RUN (0), ACTION_JUMP (1), ACTION_DOUBLE_JUMP (2),
+           ACTION_DUCK (3), ACTION_PAUSE (4), ACTION_RESUME (5)
+
+NỘI DUNG CỦA "state"
+  ready          true khi đã sẵn sàng
+  action         0 đến 5 - hành động ĐÃ LỌC NHIỄU, game nên dùng cái này
+  actionName     "run" / "jump" / "double_jump" / "duck" / "pause" / "resume"
+  handFound      có thấy tay phải không
+  className      lớp model đoán: "Chạy", "1 ngón", "2 ngón", "Xòe tay", "Ngón cái xuống", "Ngón cái lên"
+  confidence     độ tự tin của lớp đó, từ 0 đến 1
+  probabilities  mảng xác suất của 6 lớp, cùng thứ tự GestureBrain.CLASS_NAMES
+  landmarks      21 điểm bàn tay {x, y} (0 đến 1, theo hình đã lật), hoặc null
+
+LƯU Ý
+  - Cần Internet để tải MediaPipe.
+  - Mở bằng bấm đúp vẫn chạy. Đưa lên web phải dùng https (GitHub Pages là https).
+  - Hành động giữ nguyên chừng nào người chơi còn giữ cử chỉ:
+    game tự quyết định nhảy 1 lần hay nhảy liên tục.
+  - Nên bắt người chơi GIỮ "pause" khoảng 1 giây mới tạm dừng (tránh dừng nhầm),
+    và chỉ xét "resume" khi game đang dừng hoặc đã thua.
