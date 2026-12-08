@@ -20,13 +20,20 @@ Không có webcam vẫn chơi được bằng bàn phím: `Space` nhảy, `↑` 
 ## Quy trình
 
 ```
-Ảnh bàn tay ──(1) trich_diem.py──> (3) dataset/*.csv ──(4) train.py──> (2) model/ ──> (5) vi_du.html, (6) index.html
-               MediaPipe: ảnh -> 42 số               mạng GestureNet                bộ não gesture_brain.js
+Ảnh / Webcam ──> YOLO11n Hand-Pose (ONNX) ──> 21 khớp tay ──> GestureNet v2 (62 đặc trưng) + Kiểm tra giải phẫu 5 ngón ──> Prism Dash
 ```
 
-1. **MediaPipe Hand Landmarker** của Google tìm 21 điểm trên bàn tay. 21 điểm được đổi thành **42 con số**: lấy cổ tay làm gốc tọa độ, rồi chia cho giá trị lớn nhất. Nhờ vậy vị trí và kích thước bàn tay trong khung hình không ảnh hưởng, AI chỉ nhìn **hình dạng** bàn tay.
-2. **GestureNet** là mạng nơ-ron nhiều lớp (MLP) do nhóm tự train. Nó gồm 3 lớp fully connected `42 → 128 → 64 → 6`, có ReLU và dropout 0.2 ở giữa, và softmax ở cuối để ra xác suất của 6 lớp.
-3. Trong game, **bộ lọc nhiễu** chỉ ra lệnh khi AI tự tin từ 80% trở lên và đoán giống nhau 2 khung hình liên tiếp. Từ 95% trở lên thì nhận ngay.
+1. **YOLO11n Hand-Pose (`model/yolo11n_hand_pose.onnx`)** phát hiện hộp bàn tay và 21 điểm khớp tay ở ~30 FPS trên CPU qua ONNX Runtime (thay thế hoàn toàn MediaPipe).
+2. **GestureNet v2 (`train.py`)** nhận **62 đặc trưng** (42 tọa độ chuẩn hóa + 20 đặc trưng hình học tỉ lệ duỗi & độ thẳng khớp ngón), được huấn luyện với **Label Smoothing** và các mẫu âm gây nhiễu (3 ngón, 4 ngón, rock → lớp 0).
+3. **Bộ kiểm tra giải phẫu 5 ngón tay (`gesture_validator.py` & `gesture_brain.js`)** kết hợp lọc margin xác suất và debounce 2 khung hình, chặn triệt để các lỗi như giơ 3 ngón nhận nhầm thành 2 ngón.
+
+## Chạy nhanh
+
+```bash
+python yolo_server.py
+```
+
+Mở trình duyệt tại `http://localhost:8000/`. `yolo_server.py` đọc webcam trực tiếp qua OpenCV DirectShow (tránh lỗi `NotReadableError` trên Windows Edge), chạy YOLO11n Hand-Pose và stream thời gian thực sang giao diện game **Dark Prism Aurora**. Khi triển khai dạng web tĩnh (như GitHub Pages), `gesture_brain.js` tự động fallback sang chạy **YOLO11n ONNX** trên trình duyệt bằng `onnxruntime-web`.
 
 Hình webcam chỉ được xử lý trên máy người chơi, không gửi đi đâu.
 

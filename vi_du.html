@@ -1,64 +1,88 @@
 <!DOCTYPE html>
 <!-- =====================================================================
-     vi_du.html  -  Ví dụ nhỏ nhất cách dùng gesture_brain.js
-     Người làm giao diện xem file này để biết cách gọi "bộ não".
-     Bấm đúp mở file là chạy (cần Internet).
+     vi_du.html  -  Trang test nhanh bộ não YOLO11n Hand-Pose + Bộ lọc 5 ngón
      ===================================================================== -->
 <html lang="vi">
 
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Ví dụ dùng bộ não nhận diện cử chỉ</title>
+    <title>Test nhanh YOLO11n Hand-Pose</title>
+    <link rel="stylesheet" href="styles/tokens.css">
+    <style>
+        body {
+            margin: 0;
+            min-height: 100vh;
+            background: var(--bg-canvas);
+            color: var(--text-primary);
+            font-family: var(--p-font-body);
+            display: grid;
+            place-items: center;
+            padding: 24px;
+        }
+        .box {
+            width: 100%;
+            max-width: 560px;
+            padding: 28px;
+            border-radius: 22px;
+            background: var(--card-bg);
+            border: var(--card-border);
+            text-align: center;
+        }
+        button {
+            padding: 12px 24px;
+            border-radius: 12px;
+            border: none;
+            background: var(--brand-gradient);
+            color: #fff;
+            font-weight: 700;
+            font-size: 16px;
+            cursor: pointer;
+        }
+        #action { font-size: 38px; font-weight: 800; margin: 16px 0 6px; }
+        #detail { color: var(--text-muted); margin: 0 0 8px; }
+        #reject { color: var(--gesture-jump); font-size: 14px; min-height: 20px; margin: 0 0 14px; }
+        #camera-box canvas { width: 100%; max-width: 420px; border-radius: 16px; border: 1px solid var(--border-strong); }
+    </style>
 </head>
 
-<body style="font-family: Arial, sans-serif; text-align: center;">
-    <h2>Ví dụ dùng bộ não nhận diện cử chỉ</h2>
-    <button id="start-button">Bắt đầu</button>
-    <p id="action" style="font-size: 40px; font-weight: bold;">-</p>
-    <p id="detail"></p>
-    <div id="camera-box"></div>
+<body>
+    <div class="box">
+        <h2 style="margin-top:0;">Test YOLO11n Hand-Pose &amp; Chống nhận nhầm</h2>
+        <button id="start-button">Bắt đầu</button>
+        <p id="action">-</p>
+        <p id="detail">Bấm Bắt đầu để kết nối YOLO11n</p>
+        <p id="reject"></p>
+        <div id="camera-box"></div>
+    </div>
 
-    <!-- 1. Nạp trọng số TRƯỚC -->
     <script src="model/gesture_weights.js"></script>
-    <!-- 2. Nạp bộ não -->
     <script src="gesture_brain.js"></script>
-
-    <!-- 3. Code giao diện: chỉ cần gọi GestureBrain -->
     <script>
         const actionText = document.getElementById("action");
         const detailText = document.getElementById("detail");
+        const rejectText = document.getElementById("reject");
 
         function showResult(state) {
-            // Hàm này được bộ não gọi mỗi lần có kết quả mới
-            if (state.action === GestureBrain.ACTION_JUMP) {
-                actionText.textContent = "NHẢY";
-            } else if (state.action === GestureBrain.ACTION_DOUBLE_JUMP) {
-                actionText.textContent = "NHẢY ĐÔI";
-            } else if (state.action === GestureBrain.ACTION_DUCK) {
-                actionText.textContent = "LÉP XUỐNG";
-            } else if (state.action === GestureBrain.ACTION_PAUSE) {
-                actionText.textContent = "TẠM DỪNG";
-            } else if (state.action === GestureBrain.ACTION_RESUME) {
-                actionText.textContent = "TIẾP TỤC";
-            } else {
-                actionText.textContent = "CHẠY";
-            }
-
+            const map = ["CHẠY", "NHẢY ĐƠN", "NHẢY ĐÔI", "LÉP XUỐNG", "TẠM DỪNG", "TIẾP TỤC"];
+            actionText.textContent = map[state.action] || "CHẠY";
             if (state.handFound) {
-                detailText.textContent = state.className + " " + Math.round(state.confidence * 100) + "%";
+                const fingers = (state.fingerStates || []).map(v => v === 1 ? "▲" : (v === 0 ? "●" : "◐")).join(" ");
+                detailText.textContent = state.className + " " + Math.round(state.confidence * 100) + "% · " + state.fps + " FPS · 5 ngón: " + fingers;
+                rejectText.textContent = state.rejectReason || "";
             } else {
-                detailText.textContent = "Không thấy tay phải";
+                detailText.textContent = "Không thấy bàn tay · " + (state.fps || 0) + " FPS";
+                rejectText.textContent = "";
             }
         }
 
         document.getElementById("start-button").addEventListener("click", function () {
+            detailText.textContent = "Đang kết nối YOLO11n...";
             GestureBrain.start({ onUpdate: showResult })
                 .then(function () {
-                    // Hiện hình webcam (đã lật như soi gương) lên trang
-                    const camera = GestureBrain.getCameraCanvas();
-                    camera.style.width = "320px";
-                    document.getElementById("camera-box").appendChild(camera);
+                    const box = document.getElementById("camera-box");
+                    box.innerHTML = "";
+                    box.appendChild(GestureBrain.getCameraCanvas());
                 })
                 .catch(function (error) {
                     detailText.textContent = "Lỗi: " + error.message;

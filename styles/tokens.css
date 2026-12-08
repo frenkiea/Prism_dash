@@ -1,0 +1,89 @@
+/* =====================================================================
+ * styles/tokens.css  -  3-Layer Design Token System (Prism Nova Arcade)
+ *   Layer 1: Primitive Tokens
+ *   Layer 2: Semantic Tokens
+ *   Layer 3: Component Tokens
+ * ===================================================================== */
+
+:root {
+    /* ---------- LAYER 1: PRIMITIVE ---------- */
+    --p-void-950: #050711;
+    --p-void-900: #090C1C;
+    --p-void-850: #0F1429;
+    --p-void-800: #161C38;
+    --p-slate-50: #F8FAFC;
+    --p-slate-200: #E2E8F0;
+    --p-slate-400: #94A3B8;
+    --p-slate-500: #64748B;
+
+    --p-indigo-400: #818CF8;
+    --p-indigo-500: #6366F1;
+    --p-amber-400: #FBBF24;
+    --p-amber-300: #FDE68A;
+    --p-rose-500: #F43F5E;
+    --p-pink-500: #EC4899;
+    --p-cyan-400: #22D3EE;
+    --p-cyan-500: #06B6D4;
+    --p-violet-400: #C084FC;
+    --p-emerald-400: #34D399;
+
+    --p-font-display: "Outfit", "Be Vietnam Pro", system-ui, sans-serif;
+    --p-font-body: "Be Vietnam Pro", "Segoe UI", system-ui, sans-serif;
+
+    --p-space-1: 4px;
+    --p-space-2: 8px;
+    --p-space-3: 12px;
+    --p-space-4: 16px;
+    --p-space-5: 20px;
+    --p-space-6: 24px;
+    --p-space-8: 32px;
+    --p-space-10: 40px;
+
+    --p-radius-sm: 10px;
+    --p-radius-md: 16px;
+    --p-radius-lg: 22px;
+    --p-radius-xl: 28px;
+    --p-radius-pill: 999px;
+
+    --p-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    --p-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+    --p-dur-fast: 150ms;
+    --p-dur-base: 260ms;
+    --p-dur-slow: 460ms;
+
+    /* ---------- LAYER 2: SEMANTIC ---------- */
+    --bg-canvas: var(--p-void-950);
+    --bg-elevated: rgba(13, 18, 38, 0.72);
+    --bg-elevated-strong: rgba(11, 15, 33, 0.92);
+    --bg-subtle: rgba(255, 255, 255, 0.038);
+    --bg-subtle-hover: rgba(255, 255, 255, 0.075);
+
+    --text-primary: var(--p-slate-50);
+    --text-secondary: var(--p-slate-200);
+    --text-muted: var(--p-slate-400);
+    --text-on-bright: #050711;
+
+    --border-hairline: rgba(255, 255, 255, 0.09);
+    --border-strong: rgba(255, 255, 255, 0.18);
+    --specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+
+    /* 6 màu nhận diện cử chỉ thống nhất 100% giữa UI & Canvas */
+    --gesture-run: var(--p-indigo-400);
+    --gesture-jump: var(--p-amber-400);
+    --gesture-double: var(--p-rose-500);
+    --gesture-duck: var(--p-cyan-400);
+    --gesture-pause: var(--p-violet-400);
+    --gesture-resume: var(--p-emerald-400);
+
+    --brand-gradient: linear-gradient(135deg, #6366F1 0%, #EC4899 52%, #06B6D4 100%);
+    --brand-gradient-vivid: linear-gradient(110deg, #818CF8 0%, #F43F5E 42%, #FBBF24 72%, #22D3EE 100%);
+    --brand-glow: 0 14px 38px rgba(236, 72, 153, 0.34), 0 4px 16px rgba(99, 102, 241, 0.38);
+
+    /* ---------- LAYER 3: COMPONENT ---------- */
+    --glass-blur: 20px;
+    --card-bg: var(--bg-elevated);
+    --card-border: 1px solid var(--border-hairline);
+    --card-shadow: 0 24px 60px rgba(2, 4, 14, 0.62), var(--specular-top);
+    --btn-radius: 15px;
+    --focus-ring: 0 0 0 3px rgba(129, 140, 248, 0.6);
+}
