@@ -1,8 +1,0 @@
-numpy
-pillow
-torch
-onnxruntime
-opencv-python
-fastapi
-uvicorn
-websockets

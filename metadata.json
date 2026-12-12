@@ -1,0 +1,10 @@
+{
+  "name": "Remix Remix Remix Remix Remix PRISM DASH — Geometry Dash AI Cử Chỉ Tay 5",
+  "description": "Trò chơi Geometry Dash điều khiển bằng mô hình AI nhận diện cử chỉ tay (Nắm tay, 1 ngón, Xòe tay) qua webcam kết hợp đồ họa hình học sắc nét và đa dạng chướng ngại vật.",
+  "requestFramePermissions": [
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
